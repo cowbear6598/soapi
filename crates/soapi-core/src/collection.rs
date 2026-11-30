@@ -67,6 +67,24 @@ impl Collection {
         &self.id
     }
 
+    /// Give this copy a fresh id (and so its own, empty, set of secrets).
+    pub fn with_new_id(self) -> Result<Self> {
+        let config = self.root.join(CONFIG_FILE);
+        let id = uuid::Uuid::new_v4().to_string();
+        // Only the top-level `id`: stop looking at the first [table] header.
+        let mut top_level = true;
+        let text: String = read(&config)?
+            .lines()
+            .map(|line| {
+                top_level &= !line.trim_start().starts_with('[');
+                let is_id = top_level && line.split_once('=').is_some_and(|(k, _)| k.trim() == "id");
+                if is_id { format!("id = \"{id}\"\n") } else { format!("{line}\n") }
+            })
+            .collect();
+        write(&config, &text)?;
+        Ok(Self { id, ..self })
+    }
+
     pub fn tree(&self) -> Result<Vec<Node>> {
         self.read_dir(&self.root, true)
     }
@@ -211,6 +229,13 @@ impl Collection {
 
 /// Read `id` from the config file, adding one if it is missing. The id is
 /// prepended rather than re-serialising, so user comments and keys survive.
+/// The id in `root`'s config, without creating anything.
+pub(crate) fn read_id(root: &Path) -> Option<String> {
+    let text = fs::read_to_string(root.join(CONFIG_FILE)).ok()?;
+    let table: toml::Table = toml::from_str(&text).ok()?;
+    table.get("id")?.as_str().filter(|s| !s.is_empty()).map(String::from)
+}
+
 fn ensure_id(config: &Path) -> Result<String> {
     let text = if config.exists() { read(config)? } else { "# soapi collection\n".to_string() };
     let table: toml::Table = parse(config, &text)?;
@@ -234,16 +259,16 @@ pub(crate) fn join(parent: &str, child: &str) -> String {
     if parent.is_empty() { child.to_string() } else { format!("{parent}/{child}") }
 }
 
-fn io(path: &Path, source: std::io::Error) -> Error {
+pub(crate) fn io(path: &Path, source: std::io::Error) -> Error {
     Error::Io { path: path.to_path_buf(), source }
 }
 
-fn read(path: &Path) -> Result<String> {
+pub(crate) fn read(path: &Path) -> Result<String> {
     fs::read_to_string(path).map_err(|e| io(path, e))
 }
 
 /// Write via a temp file + rename so a crash never leaves a half-written file.
-fn write(path: &Path, content: &str) -> Result<()> {
+pub(crate) fn write(path: &Path, content: &str) -> Result<()> {
     let tmp = path.with_extension("toml.tmp");
     fs::write(&tmp, content).map_err(|e| io(&tmp, e))?;
     fs::rename(&tmp, path).map_err(|e| io(path, e))
@@ -281,6 +306,20 @@ mod tests {
         assert_eq!(c.load_request(&rel).unwrap(), req);
 
         c.create_request("", "health", &Request::default()).unwrap();
+
+        // Nothing may reach outside the collection: not `..`, not a symlink a cloned repo could carry.
+        assert!(c.create_request("", "../evil", &Request::default()).is_err());
+        assert!(c.load_request("../soapi.toml").is_err());
+        assert!(!parent.path().join("evil.toml").exists());
+        #[cfg(unix)]
+        {
+            let outside = parent.path().join("outside.toml");
+            std::fs::write(&outside, "method = \"GET\"\n").unwrap();
+            std::os::unix::fs::symlink(&outside, c.root().join("link.toml")).unwrap();
+            std::os::unix::fs::symlink(parent.path(), c.root().join("linkdir")).unwrap();
+            assert!(c.load_request("link.toml").is_err());
+            assert!(c.save_request("linkdir/x.toml", &req).is_err());
+        }
         let tree = c.tree().unwrap();
         assert_eq!(tree.len(), 2, "config and environments/ must be hidden: {tree:?}");
         match &tree[0] {

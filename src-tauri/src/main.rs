@@ -1,13 +1,19 @@
 // Hide the console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use tauri::Manager;
+
 mod commands;
 mod secrets;
 
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(commands::AppState::default())
+        .setup(|app| {
+            let trust_file = app.path().app_data_dir()?.join("trusted-collections.json");
+            app.manage(commands::AppState::new(trust_file));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::list_collections,
             commands::create_collection,

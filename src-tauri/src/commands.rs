@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use soapi_core::reqwest::Client;
-use soapi_core::{Collection, EnvVar, ImportReport, Node, Request, Response};
+use soapi_core::{Collection, EnvVar, ImportReport, Node, Request, Response, Trust, TrustList};
 use tauri::{AppHandle, Manager, State};
 
 use crate::secrets::Keychain;
@@ -40,19 +40,19 @@ pub struct AppState {
     /// Holds the in-memory cookie jar. Replaced to clear cookies.
     client: Mutex<Client>,
     keychain: Arc<Keychain>,
+    trust: TrustList,
 }
 
-impl Default for AppState {
-    fn default() -> Self {
+impl AppState {
+    pub fn new(trust_file: PathBuf) -> Self {
         Self {
             collection: Mutex::new(None),
             client: Mutex::new(soapi_core::default_client()),
             keychain: Arc::default(),
+            trust: TrustList::new(trust_file),
         }
     }
-}
 
-impl AppState {
     /// Cloned out of the lock (it is just a path and an id) so slow I/O never holds it.
     fn collection(&self) -> Res<Collection> {
         self.collection.lock().unwrap().clone().ok_or_else(|| "no collection is open".to_string().into())
@@ -99,15 +99,30 @@ pub fn create_collection(app: AppHandle, name: String) -> Res<String> {
 }
 
 #[derive(Serialize)]
-pub struct OpenedCollection {
-    tree: Vec<Node>,
-    envs: Vec<String>,
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum OpenResult {
+    Opened { tree: Vec<Node>, envs: Vec<String> },
+    /// Another folder has the same id; the UI asks and calls again with a `decision`.
+    SharedId { other: String },
 }
 
+/// `decision` answers a previous `SharedId`: "share" its secrets, or "new_id" for this copy.
 #[tauri::command(async)]
-pub fn open_collection(state: State<'_, AppState>, path: String) -> Res<OpenedCollection> {
-    let c = Collection::open(path)?;
-    let opened = OpenedCollection { tree: c.tree()?, envs: c.environments()? };
+pub fn open_collection(state: State<'_, AppState>, path: String, decision: Option<String>) -> Res<OpenResult> {
+    let mut c = Collection::open(path)?;
+    match decision.as_deref() {
+        Some("share") => state.trust.allow(&c)?,
+        Some("new_id") => {
+            c = c.with_new_id()?;
+            state.trust.check(&c)?;
+        }
+        _ => {
+            if let Trust::SharedWith(other) = state.trust.check(&c)? {
+                return Ok(OpenResult::SharedId { other: other.to_string_lossy().into_owned() });
+            }
+        }
+    }
+    let opened = OpenResult::Opened { tree: c.tree()?, envs: c.environments()? };
     *state.collection.lock().unwrap() = Some(c);
     // Cookies from one project must not leak into another.
     state.reset_client();

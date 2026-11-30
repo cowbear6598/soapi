@@ -56,10 +56,15 @@ export interface CollectionInfo {
   path: string
 }
 
+export type OpenResult =
+  | { status: 'opened'; tree: Node[]; envs: string[] }
+  | { status: 'shared_id'; other: string }
+
 export const api = {
   listCollections: () => invoke<CollectionInfo[]>('list_collections'),
   createCollection: (name: string) => invoke<string>('create_collection', { name }),
-  openCollection: (path: string) => invoke<{ tree: Node[]; envs: string[] }>('open_collection', { path }),
+  openCollection: (path: string, decision?: 'share' | 'new_id') =>
+    invoke<OpenResult>('open_collection', { path, decision }),
   tree: () => invoke<Node[]>('tree'),
   loadRequest: (path: string) => invoke<Request>('load_request', { path }),
   saveRequest: (path: string, request: Request) => invoke<void>('save_request', { path, request }),

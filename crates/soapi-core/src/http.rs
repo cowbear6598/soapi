@@ -264,6 +264,11 @@ mod tests {
         assert!(resp.json);
         assert_eq!(resp.body, "{\n  \"zeta\": 1234567890123456789,\n  \"alpha\": [\n    true\n  ]\n}");
         assert!(!resp.binary);
+
+        // Only http(s): a request file must not be able to read local files.
+        let file = Request { url: "file:///etc/passwd".into(), ..Default::default() };
+        let err = send(&default_client(), &prepare(&file, &vars(&[])).unwrap()).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidUrl(_)));
     }
 
     #[tokio::test]

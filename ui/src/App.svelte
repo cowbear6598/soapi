@@ -3,7 +3,7 @@
   import { SvelteSet } from 'svelte/reactivity'
   import { open, save as saveDialog } from '@tauri-apps/plugin-dialog'
   import { api, type CollectionInfo, type ImportReport, type Node, type Request, type Response } from './lib/api'
-  import { attempt, confirmWarn, pickJsonFiles } from './lib/dialog'
+  import { attempt, choose, confirmWarn, pickJsonFiles } from './lib/dialog'
   import { emptyDraft, filledRows, toDraft, toRequest, type AuthType, type BodyType, type Draft } from './lib/draft'
   import Editor from './lib/Editor.svelte'
   import EnvEditor from './lib/EnvEditor.svelte'
@@ -85,7 +85,17 @@
   /** `restoring`: reopening last session's folder, which may have moved since. */
   async function openCollection(path: string, restoring = false) {
     try {
-      ;({ tree: nodes, envs } = await api.openCollection(path))
+      let opened = await api.openCollection(path)
+      if (opened.status === 'shared_id') {
+        const share = await choose(
+          `This collection has the same id as\n${opened.other}\n\nOnly share keychain secrets if it is your own copy of that collection.`,
+          'Share secrets',
+          'Give it its own id',
+        )
+        opened = await api.openCollection(path, share ? 'share' : 'new_id')
+      }
+      if (opened.status !== 'opened') return
+      ;({ tree: nodes, envs } = opened)
       root = path
       const lastEnv = localStorage.getItem(`env:${path}`) ?? ''
       env = envs.includes(lastEnv) ? lastEnv : ''

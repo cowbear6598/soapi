@@ -7,6 +7,7 @@ mod http;
 mod interpolate;
 mod model;
 mod postman;
+mod trust;
 
 pub use collection::{Collection, Node};
 pub use environment::{EnvVar, SecretStore};
@@ -14,6 +15,7 @@ pub use error::{Error, Result};
 pub use http::{Prepared, Response, default_client, prepare, send};
 pub use model::{Auth, Body, Environment, Request};
 pub use postman::ImportReport;
+pub use trust::{Trust, TrustList};
 
 /// Re-exported so the app can hold a `reqwest::Client` without its own dependency.
 pub use reqwest;
