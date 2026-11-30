@@ -7,6 +7,7 @@
   import { emptyDraft, filledRows, toDraft, toRequest, type AuthType, type BodyType, type Draft } from './lib/draft'
   import Editor from './lib/Editor.svelte'
   import EnvEditor from './lib/EnvEditor.svelte'
+  import Icon from './lib/Icon.svelte'
   import KeyValue from './lib/KeyValue.svelte'
   import Modal from './lib/Modal.svelte'
   import Popover from './lib/Popover.svelte'
@@ -14,6 +15,8 @@
   import ResponseView from './lib/ResponseView.svelte'
   import Select from './lib/Select.svelte'
   import Tree from './lib/Tree.svelte'
+  import VarInput from './lib/VarInput.svelte'
+  import { vars } from './lib/vars.svelte'
   import { insertNode, removeNode, setMethod } from './lib/tree'
 
   const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
@@ -128,6 +131,7 @@
     run(async () => {
       ;[nodes, envs] = await Promise.all([api.tree(), api.listEnvironments()])
       if (env && !envs.includes(env)) env = ''
+      await loadVarNames()
     })
 
   async function importPostman() {
@@ -222,10 +226,6 @@
     })
   }
 
-  async function newScratch() {
-    if (await guardDirty()) loadDraft(null)
-  }
-
   const clearCookies = () =>
     run(async () => {
       await api.clearCookies()
@@ -245,6 +245,20 @@
 
   $effect(() => {
     if (root) localStorage.setItem(`env:${root}`, env)
+  })
+
+  let varsSeq = 0
+  /** Names `{{…}}` can resolve with the selected environment; a secret counts only if it has a value here. */
+  async function loadVarNames() {
+    const seq = ++varsSeq
+    const rows = env ? await api.loadEnvironment(env).catch(() => []) : []
+    if (seq === varsSeq) vars.names = new Set(rows.filter((r) => !r.secret || r.stored).map((r) => r.name))
+  }
+
+  $effect(() => {
+    void env
+    void root
+    loadVarNames()
   })
 
   /** Switching to an empty JSON body seeds an empty object so there is somewhere to type. */
@@ -281,9 +295,9 @@
       </Popover>
       {#if root}
         <span class="tools">
-          <button class="ghost" title="New request" onclick={() => newRequest('')}>+</button>
-          <button class="ghost" title="New folder" onclick={() => newFolder('')}>⊞</button>
-          <button class="ghost" title="Reload from disk" onclick={refresh}>↻</button>
+          <button class="ghost" title="New request" onclick={() => newRequest('')}><Icon name="plus" /></button>
+          <button class="ghost" title="New folder" onclick={() => newFolder('')}><Icon name="folder-plus" /></button>
+          <button class="ghost" title="Reload from disk" onclick={refresh}><Icon name="refresh" /></button>
         </span>
       {/if}
     </div>
@@ -291,7 +305,7 @@
     {#if root}
       <div class="env">
         <Select bind:value={env} options={['', ...envs]} label={(e) => e || 'No environment'} grow />
-        <button class="ghost" title="Edit environments" onclick={() => (showEnv = true)}>⚙</button>
+        <button class="ghost" title="Edit environments" onclick={() => (showEnv = true)}><Icon name="sliders" /></button>
       </div>
     {/if}
 
@@ -317,24 +331,17 @@
 
   <main>
     <header class="title">
-      <span class="name">{currentName}</span>
+      <span class="name" class:dirty>{currentName}{dirty ? ' *' : ''}</span>
       {#if !current}<span class="badge muted">scratch</span>{/if}
-      {#if dirty && current}<span class="dot" title="Unsaved changes"></span>{/if}
-      <span class="spacer"></span>
-      <button class="ghost" onclick={newScratch}>New</button>
-      <button class="ghost" onclick={save} disabled={!!current && !dirty} title="⌘S">Save</button>
     </header>
 
     <div class="urlbar">
       <div class="method">
         <Select bind:value={draft.method} options={METHODS} optionClass={(m) => `mono strong m-${m}`} grow />
       </div>
-      <input
-        class="url mono"
-        spellcheck="false"
-        bind:value={draft.url}
-        onkeydown={(e) => e.key === 'Enter' && send()}
-      />
+      <div class="url">
+        <VarInput class="mono" bind:value={draft.url} onkeydown={(e) => e.key === 'Enter' && send()} />
+      </div>
       <button class="primary" onclick={send} disabled={!draft.url.trim() || sending} title="⌘↵">
         {sending ? 'Sending…' : 'Send'}
       </button>
@@ -361,7 +368,7 @@
             {/each}
           </div>
           {#if draft.bodyType === 'json' || draft.bodyType === 'text'}
-            <div class="body-editor"><Editor bind:value={draft.bodyText} lang={draft.bodyType === 'json' ? 'json' : 'text'} /></div>
+            <div class="body-editor"><Editor bind:value={draft.bodyText} lang={draft.bodyType === 'json' ? 'json' : 'text'} highlightVars /></div>
           {:else if draft.bodyType === 'form'}
             <KeyValue bind:rows={draft.form} keyPlaceholder="field" />
           {/if}
@@ -373,9 +380,9 @@
           </div>
           <div class="auth">
             {#if draft.authType === 'bearer'}
-              <input class="mono" placeholder={'{{token}}'} spellcheck="false" bind:value={draft.token} />
+              <VarInput class="mono" placeholder={'{{token}}'} bind:value={draft.token} />
             {:else if draft.authType === 'basic'}
-              <input class="mono" placeholder="username" spellcheck="false" bind:value={draft.username} />
+              <VarInput class="mono" placeholder="username" bind:value={draft.username} />
               <input class="mono" type="password" placeholder="password" bind:value={draft.password} />
             {/if}
           </div>
@@ -445,7 +452,7 @@
   .start { padding: 16px 14px; }
   .start button { width: 100%; }
   .tools { display: flex; }
-  .tools button { padding: 3px 7px; }
+  .tools button, .env button { padding: 5px; }
   .env { display: flex; gap: 4px; padding: 0 8px 8px; border-bottom: 1px solid var(--border); }
   .tree { flex: 1; overflow: auto; padding: 6px 0; }
   .footer { display: flex; gap: 2px; border-top: 1px solid var(--border); padding: 6px; }
@@ -455,12 +462,12 @@
   .title { display: flex; align-items: center; gap: 8px; padding: 8px 12px 0; }
   .title .name { font-weight: 600; font-size: 14px; }
   .badge { font-size: 11px; border: 1px solid var(--border); border-radius: 4px; padding: 0 6px; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+  .title .dirty { color: var(--red); }
   .spacer { flex: 1; }
 
   .urlbar { display: flex; gap: 6px; padding: 8px 12px; }
   .method { width: 104px; display: flex; }
-  .url { flex: 1; font-size: 13px; }
+  .url { flex: 1; display: flex; min-width: 0; }
   .urlbar .primary { padding: 5px 20px; }
 
   .request { height: 42%; min-height: 160px; display: flex; flex-direction: column; border-bottom: 1px solid var(--border); }

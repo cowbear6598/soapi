@@ -32,6 +32,47 @@ pub struct Response {
     pub elapsed_ms: u64,
 }
 
+/// Postman lets raw JSON bodies carry `//` and `/* */` comments and drops them
+/// before sending; servers would reject them. Stripped before interpolation so a
+/// `{{var}}` mentioned in a comment doesn't count as missing.
+fn strip_json_comments(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut chars = src.chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            match c {
+                '\\' => out.extend(chars.next()),
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match (c, chars.peek()) {
+            ('"', _) => {
+                in_string = true;
+                out.push(c);
+            }
+            ('/', Some('/')) => {
+                while chars.next_if(|&n| n != '\n').is_some() {}
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                let mut prev = ' ';
+                for n in chars.by_ref() {
+                    if prev == '*' && n == '/' {
+                        break;
+                    }
+                    prev = n;
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// Substitute variables everywhere. Fails with every missing name at once.
 pub fn prepare(req: &Request, vars: &HashMap<String, String>) -> Result<Prepared> {
     let mut missing = Vec::new();
@@ -54,7 +95,7 @@ pub fn prepare(req: &Request, vars: &HashMap<String, String>) -> Result<Prepared
             }
         }),
         body: req.body.as_ref().map(|b| match b {
-            Body::Json { content } => Body::Json { content: s(content) },
+            Body::Json { content } => Body::Json { content: s(&strip_json_comments(content)) },
             Body::Text { content } => Body::Text { content: s(content) },
             Body::Form { fields } => Body::Form {
                 fields: fields.iter().map(|(k, v)| (s(k), s(v))).collect(),
@@ -195,7 +236,7 @@ mod tests {
             .and(query_param("page", "2"))
             .and(header("authorization", "Bearer s3cret"))
             .and(header("content-type", "application/json"))
-            .and(body_json(serde_json::json!({ "name": "soap" })))
+            .and(body_json(serde_json::json!({ "name": "soap", "site": "http://a//b" })))
             .respond_with(
                 ResponseTemplate::new(201)
                     .insert_header("content-type", "application/json")
@@ -209,7 +250,9 @@ mod tests {
             method: "post".into(),
             url: "{{base}}/users".into(),
             auth: Some(Auth::Bearer { token: "{{token}}".into() }),
-            body: Some(Body::Json { content: r#"{"name":"{{who}}"}"#.into() }),
+            body: Some(Body::Json {
+                content: "{\n  \"name\": \"{{who}}\", // ex: {{not_a_var}}\n  /* old */ \"site\": \"http://a//b\"\n}".into(),
+            }),
             ..Default::default()
         };
         req.query.insert("page".into(), "2".into());

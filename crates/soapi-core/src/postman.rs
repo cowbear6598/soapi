@@ -252,7 +252,8 @@ fn convert_body(b: Option<&Value>, warnings: &mut Vec<String>) -> Option<Body> {
     }
     match b.get("mode").and_then(Value::as_str)? {
         "raw" => {
-            let content = text(b.get("raw"));
+            // Postman keeps Windows line endings; the editor would rewrite them and mark the request changed.
+            let content = text(b.get("raw")).replace("\r\n", "\n");
             if content.is_empty() {
                 return None;
             }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import VarInput from './VarInput.svelte'
   import { blankRow, isBlankRow, keepTrailingBlank, type Row } from './draft'
 
   let {
@@ -18,8 +19,8 @@
 <div class="kv">
   {#each rows as row, i (i)}
     <div class="row">
-      <input class="mono" placeholder={keyPlaceholder} spellcheck="false" bind:value={row.key} oninput={keepBlank} />
-      <input class="mono" placeholder={valuePlaceholder} spellcheck="false" bind:value={row.value} oninput={keepBlank} />
+      <VarInput class="mono" placeholder={keyPlaceholder} bind:value={row.key} oninput={keepBlank} />
+      <VarInput class="mono" placeholder={valuePlaceholder} bind:value={row.value} oninput={keepBlank} />
       <button class="ghost danger" title="Remove" disabled={i === rows.length - 1} onclick={() => remove(i)}>×</button>
     </div>
   {/each}

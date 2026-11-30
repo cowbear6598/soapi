@@ -56,7 +56,8 @@ export function toDraft(r: Request): Draft {
     username: r.auth?.type === 'basic' ? r.auth.username : '',
     password: r.auth?.type === 'basic' ? r.auth.password : '',
     bodyType: body?.type ?? 'none',
-    bodyText: body && body.type !== 'form' ? body.content : '',
+    // CodeMirror turns \r\n into \n on load; normalising here keeps the request from looking edited.
+    bodyText: body && body.type !== 'form' ? body.content.replace(/\r\n?/g, '\n') : '',
     form: toRows(body?.type === 'form' ? body.fields : undefined),
   }
 }

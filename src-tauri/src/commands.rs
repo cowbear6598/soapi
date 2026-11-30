@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use soapi_core::reqwest::Client;
@@ -39,11 +39,16 @@ pub struct AppState {
     collection: Mutex<Option<Collection>>,
     /// Holds the in-memory cookie jar. Replaced to clear cookies.
     client: Mutex<Client>,
+    keychain: Arc<Keychain>,
 }
 
 impl Default for AppState {
     fn default() -> Self {
-        Self { collection: Mutex::new(None), client: Mutex::new(soapi_core::default_client()) }
+        Self {
+            collection: Mutex::new(None),
+            client: Mutex::new(soapi_core::default_client()),
+            keychain: Arc::default(),
+        }
     }
 }
 
@@ -146,12 +151,12 @@ pub fn list_environments(state: State<'_, AppState>) -> Res<Vec<String>> {
 
 #[tauri::command(async)]
 pub fn load_environment(state: State<'_, AppState>, name: String) -> Res<Vec<EnvVar>> {
-    Ok(state.collection()?.env_vars(&name, &Keychain)?)
+    Ok(state.collection()?.env_vars(&name, &*state.keychain)?)
 }
 
 #[tauri::command(async)]
 pub fn save_environment(state: State<'_, AppState>, name: String, rows: Vec<EnvVar>) -> Res<()> {
-    Ok(state.collection()?.update_environment(&name, &rows, &Keychain)?)
+    Ok(state.collection()?.update_environment(&name, &rows, &*state.keychain)?)
 }
 
 #[tauri::command(async)]
@@ -161,7 +166,7 @@ pub fn create_environment(state: State<'_, AppState>, name: String) -> Res<()> {
 
 #[tauri::command(async)]
 pub fn delete_environment(state: State<'_, AppState>, name: String) -> Res<()> {
-    Ok(state.collection()?.delete_environment(&name, &Keychain)?)
+    Ok(state.collection()?.delete_environment(&name, &*state.keychain)?)
 }
 
 /// A file that fails to import becomes a warning instead of aborting the rest.
@@ -174,8 +179,8 @@ pub fn import_postman(state: State<'_, AppState>, paths: Vec<String>, environmen
         let result = std::fs::read_to_string(&path)
             .map_err(|e| soapi_core::Error::Import(e.to_string()))
             .and_then(|json| match environments_only {
-                true => c.import_postman_environment(&json, &Keychain, &mut report),
-                false => c.import_postman(&json, &Keychain, &mut report),
+                true => c.import_postman_environment(&json, &*state.keychain, &mut report),
+                false => c.import_postman(&json, &*state.keychain, &mut report),
             });
         if let Err(e) = result {
             let file = std::path::Path::new(&path).file_name().map_or(path.clone(), |f| f.to_string_lossy().into_owned());
@@ -205,7 +210,8 @@ pub async fn send_request(state: State<'_, AppState>, request: Request, env: Opt
     let prepared = match env {
         Some(name) => {
             let c = state.collection()?;
-            tauri::async_runtime::spawn_blocking(move || c.prepare(&request, &name, &Keychain))
+            let keychain = state.keychain.clone();
+            tauri::async_runtime::spawn_blocking(move || c.prepare(&request, &name, &*keychain))
                 .await
                 .map_err(|e| e.to_string())??
         }

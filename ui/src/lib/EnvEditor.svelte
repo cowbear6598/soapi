@@ -106,7 +106,9 @@
         <button class="env" class:active={name === current} onclick={() => select(name)}>{name}</button>
       {/each}
       <button class="ghost add" onclick={create}>+ New</button>
-      <button class="ghost add" onclick={importEnv}>Import</button>
+      <div class="bottom">
+        <button class="ghost add" onclick={importEnv}>Import</button>
+      </div>
     </aside>
 
     <main>
@@ -151,6 +153,8 @@
   .env { background: none; border: none; text-align: left; }
   .env.active { background: var(--hover); }
   .add { text-align: left; margin-top: 4px; }
+  .bottom { margin-top: auto; padding-top: 6px; border-top: 1px solid var(--border); display: flex; flex-direction: column; }
+  .bottom .add { margin-top: 0; }
   main { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 12px 16px; gap: 8px; }
   .top { display: flex; justify-content: space-between; align-items: center; }
   .title { font-weight: 600; font-size: 14px; }
