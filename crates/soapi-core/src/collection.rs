@@ -361,8 +361,15 @@ pub(crate) fn read(path: &Path) -> Result<String> {
 
 /// Write via a temp file + rename so a crash never leaves a half-written file.
 pub(crate) fn write(path: &Path, content: &str) -> Result<()> {
+    use std::io::Write;
     let tmp = path.with_extension("toml.tmp");
-    fs::write(&tmp, content).map_err(|e| io(&tmp, e))?;
+    // A cloned collection could ship the temp name as a symlink pointing
+    // elsewhere: remove whatever is there (a link, not its target), then
+    // create_new refuses to follow or reuse anything that reappears.
+    let _ = fs::remove_file(&tmp);
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| io(&tmp, e))?;
+    file.write_all(content.as_bytes()).map_err(|e| io(&tmp, e))?;
+    drop(file);
     fs::rename(&tmp, path).map_err(|e| io(path, e))
 }
 
@@ -411,6 +418,10 @@ mod tests {
             std::os::unix::fs::symlink(parent.path(), c.root().join("linkdir")).unwrap();
             assert!(c.load_request("link.toml").is_err());
             assert!(c.save_request("linkdir/x.toml", &req).is_err());
+            // A planted temp-file symlink must not redirect the write.
+            std::os::unix::fs::symlink(&outside, c.root().join(".order.toml.tmp")).unwrap();
+            c.set_order("", vec!["users".into()]).unwrap();
+            assert_eq!(std::fs::read_to_string(&outside).unwrap(), "method = \"GET\"\n");
         }
         let tree = c.tree().unwrap();
         assert_eq!(tree.len(), 2, "config and environments/ must be hidden: {tree:?}");
