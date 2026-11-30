@@ -1,0 +1,213 @@
+//! Commands use `#[tauri::command(async)]` so file and keychain I/O (which can
+//! block on a keychain unlock prompt) runs off the main thread and never freezes the UI.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use serde::Serialize;
+use soapi_core::reqwest::Client;
+use soapi_core::{Collection, EnvVar, ImportReport, Node, Request, Response};
+use tauri::{AppHandle, Manager, State};
+
+use crate::secrets::Keychain;
+
+/// Crosses IPC as a plain string so the UI can show it as-is.
+pub struct CmdError(String);
+
+impl Serialize for CmdError {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl From<soapi_core::Error> for CmdError {
+    fn from(e: soapi_core::Error) -> Self {
+        Self(e.to_string())
+    }
+}
+
+impl From<String> for CmdError {
+    fn from(e: String) -> Self {
+        Self(e)
+    }
+}
+
+type Res<T> = Result<T, CmdError>;
+
+pub struct AppState {
+    collection: Mutex<Option<Collection>>,
+    /// Holds the in-memory cookie jar. Replaced to clear cookies.
+    client: Mutex<Client>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self { collection: Mutex::new(None), client: Mutex::new(soapi_core::default_client()) }
+    }
+}
+
+impl AppState {
+    /// Cloned out of the lock (it is just a path and an id) so slow I/O never holds it.
+    fn collection(&self) -> Res<Collection> {
+        self.collection.lock().unwrap().clone().ok_or_else(|| "no collection is open".to_string().into())
+    }
+
+    fn reset_client(&self) {
+        *self.client.lock().unwrap() = soapi_core::default_client();
+    }
+}
+
+/// New collections go in `~/soapi/<name>`, so creating one only needs a name.
+/// Not ~/Documents: macOS asks for permission there (again after each dev rebuild).
+fn collections_dir(app: &AppHandle) -> Res<PathBuf> {
+    let dir = app.path().home_dir().map_err(|e| e.to_string())?.join("soapi");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+#[derive(Serialize)]
+pub struct CollectionInfo {
+    name: String,
+    path: String,
+}
+
+#[tauri::command(async)]
+pub fn list_collections(app: AppHandle) -> Res<Vec<CollectionInfo>> {
+    let dir = collections_dir(&app)?;
+    let mut list: Vec<CollectionInfo> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            (!name.starts_with('.')).then(|| CollectionInfo { name, path: e.path().to_string_lossy().into_owned() })
+        })
+        .collect();
+    list.sort_by_key(|c| c.name.to_lowercase());
+    Ok(list)
+}
+
+/// Returns the new folder's path; the UI then opens it like any other.
+#[tauri::command(async)]
+pub fn create_collection(app: AppHandle, name: String) -> Res<String> {
+    let c = Collection::create(&collections_dir(&app)?, &name)?;
+    Ok(c.root().to_string_lossy().into_owned())
+}
+
+#[tauri::command(async)]
+pub fn open_collection(state: State<'_, AppState>, path: String) -> Res<Vec<Node>> {
+    let c = Collection::open(path)?;
+    let tree = c.tree()?;
+    *state.collection.lock().unwrap() = Some(c);
+    // Cookies from one project must not leak into another.
+    state.reset_client();
+    Ok(tree)
+}
+
+#[tauri::command(async)]
+pub fn tree(state: State<'_, AppState>) -> Res<Vec<Node>> {
+    Ok(state.collection()?.tree()?)
+}
+
+#[tauri::command(async)]
+pub fn load_request(state: State<'_, AppState>, path: String) -> Res<Request> {
+    Ok(state.collection()?.load_request(&path)?)
+}
+
+#[tauri::command(async)]
+pub fn save_request(state: State<'_, AppState>, path: String, request: Request) -> Res<()> {
+    Ok(state.collection()?.save_request(&path, &request)?)
+}
+
+#[tauri::command(async)]
+pub fn create_request(state: State<'_, AppState>, folder: String, name: String, request: Option<Request>) -> Res<String> {
+    Ok(state.collection()?.create_request(&folder, &name, &request.unwrap_or_default())?)
+}
+
+#[tauri::command(async)]
+pub fn create_folder(state: State<'_, AppState>, parent: String, name: String) -> Res<String> {
+    Ok(state.collection()?.create_folder(&parent, &name)?)
+}
+
+#[tauri::command(async)]
+pub fn delete_node(state: State<'_, AppState>, path: String) -> Res<()> {
+    Ok(state.collection()?.delete(&path)?)
+}
+
+#[tauri::command(async)]
+pub fn list_environments(state: State<'_, AppState>) -> Res<Vec<String>> {
+    Ok(state.collection()?.environments()?)
+}
+
+#[tauri::command(async)]
+pub fn load_environment(state: State<'_, AppState>, name: String) -> Res<Vec<EnvVar>> {
+    Ok(state.collection()?.env_vars(&name, &Keychain)?)
+}
+
+#[tauri::command(async)]
+pub fn save_environment(state: State<'_, AppState>, name: String, rows: Vec<EnvVar>) -> Res<()> {
+    Ok(state.collection()?.update_environment(&name, &rows, &Keychain)?)
+}
+
+#[tauri::command(async)]
+pub fn create_environment(state: State<'_, AppState>, name: String) -> Res<()> {
+    Ok(state.collection()?.create_environment(&name)?)
+}
+
+#[tauri::command(async)]
+pub fn delete_environment(state: State<'_, AppState>, name: String) -> Res<()> {
+    Ok(state.collection()?.delete_environment(&name, &Keychain)?)
+}
+
+/// A file that fails to import is reported as a warning so the others still go through.
+#[tauri::command(async)]
+pub fn import_postman(state: State<'_, AppState>, paths: Vec<String>) -> Res<ImportReport> {
+    let c = state.collection()?;
+    let mut report = ImportReport::default();
+    for path in paths {
+        let result = std::fs::read_to_string(&path)
+            .map_err(|e| soapi_core::Error::Import(e.to_string()))
+            .and_then(|json| c.import_postman(&json, &Keychain, &mut report));
+        if let Err(e) = result {
+            let file = std::path::Path::new(&path).file_name().map_or(path.clone(), |f| f.to_string_lossy().into_owned());
+            report.warnings.push(format!("{file}: {e}"));
+        }
+    }
+    Ok(report)
+}
+
+#[tauri::command(async)]
+pub fn export_collection(state: State<'_, AppState>, path: String) -> Res<()> {
+    let json = state.collection()?.export_postman_collection()?;
+    std::fs::write(&path, json).map_err(|e| format!("{path}: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn export_environment(state: State<'_, AppState>, name: String, path: String) -> Res<()> {
+    let json = state.collection()?.export_postman_environment(&name)?;
+    std::fs::write(&path, json).map_err(|e| format!("{path}: {e}"))?;
+    Ok(())
+}
+
+/// Sends the request as currently shown in the editor (saved or not).
+#[tauri::command]
+pub async fn send_request(state: State<'_, AppState>, request: Request, env: Option<String>) -> Res<Response> {
+    let prepared = match env {
+        Some(name) => {
+            let c = state.collection()?;
+            tauri::async_runtime::spawn_blocking(move || c.prepare(&request, &name, &Keychain))
+                .await
+                .map_err(|e| e.to_string())??
+        }
+        None => soapi_core::prepare(&request, &HashMap::new())?,
+    };
+    let client = state.client.lock().unwrap().clone();
+    Ok(soapi_core::send(&client, &prepared).await?)
+}
+
+#[tauri::command]
+pub fn clear_cookies(state: State<'_, AppState>) {
+    state.reset_client();
+}

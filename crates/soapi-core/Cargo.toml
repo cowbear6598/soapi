@@ -1,0 +1,19 @@
+[package]
+name = "soapi-core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+indexmap = { version = "2.14.2", features = ["serde"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "system-proxy", "gzip", "brotli", "deflate", "form", "query", "cookies"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde-transcode = "1.2.0"
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+toml = "1.2.3"
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
+wiremock = "0.6.5"

@@ -1,0 +1,5 @@
+method = "GET"
+url = "{{base_url}}/get"
+
+[query]
+hello = "world"

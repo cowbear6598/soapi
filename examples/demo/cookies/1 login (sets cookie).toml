@@ -1,0 +1,5 @@
+method = "GET"
+url = "{{base_url}}/cookies/set"
+
+[query]
+session = "abc123"

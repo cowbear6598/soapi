@@ -1,0 +1,13 @@
+method = "POST"
+url = "{{base_url}}/post"
+
+[headers]
+X-Demo = "soapi"
+
+[body]
+type = "json"
+content = """
+{
+  "name": "soap"
+}
+"""

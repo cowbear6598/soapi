@@ -1,0 +1,264 @@
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use indexmap::IndexMap;
+use serde::Serialize;
+
+use crate::interpolate::interpolate;
+use crate::{Auth, Body, Error, Request, Result};
+
+/// A request with every `{{var}}` already substituted, ready to send.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prepared {
+    pub method: String,
+    pub url: String,
+    pub query: Vec<(String, String)>,
+    pub headers: Vec<(String, String)>,
+    pub auth: Option<Auth>,
+    pub body: Option<Body>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Response {
+    pub status: u16,
+    pub status_text: String,
+    pub headers: Vec<(String, String)>,
+    /// Pretty-printed when `json` is true, otherwise the body as received.
+    pub body: String,
+    pub json: bool,
+    /// True when the body was not valid UTF-8 and was decoded lossily.
+    pub binary: bool,
+    pub size: usize,
+    pub elapsed_ms: u64,
+}
+
+/// Substitute variables everywhere. Fails with every missing name at once.
+pub fn prepare(req: &Request, vars: &HashMap<String, String>) -> Result<Prepared> {
+    let mut missing = Vec::new();
+    let mut s = |v: &str| interpolate(v, vars, &mut missing);
+    let mut pairs = |m: &IndexMap<String, String>| -> Vec<(String, String)> {
+        m.iter().filter(|(k, _)| !k.trim().is_empty()).map(|(k, v)| (s(k), s(v))).collect()
+    };
+    let query = pairs(&req.query);
+    let headers = pairs(&req.headers);
+
+    let prepared = Prepared {
+        method: req.method.trim().to_uppercase(),
+        url: s(req.url.trim()),
+        query,
+        headers,
+        auth: req.auth.as_ref().map(|a| match a {
+            Auth::Bearer { token } => Auth::Bearer { token: s(token) },
+            Auth::Basic { username, password } => {
+                Auth::Basic { username: s(username), password: s(password) }
+            }
+        }),
+        body: req.body.as_ref().map(|b| match b {
+            Body::Json { content } => Body::Json { content: s(content) },
+            Body::Text { content } => Body::Text { content: s(content) },
+            Body::Form { fields } => Body::Form {
+                fields: fields.iter().map(|(k, v)| (s(k), s(v))).collect(),
+            },
+        }),
+    };
+    if missing.is_empty() {
+        Ok(prepared)
+    } else {
+        Err(Error::MissingVars { undefined: missing, unset_secrets: Vec::new() })
+    }
+}
+
+/// A client with sane defaults. Build once and reuse: it pools connections.
+///
+/// It keeps an in-memory cookie jar, so a `Set-Cookie` from a login request is
+/// sent on later requests like a browser would. Nothing is written to disk;
+/// build a new client to clear the jar.
+pub fn default_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!("soapi/", env!("CARGO_PKG_VERSION")))
+        .cookie_store(true)
+        .timeout(Duration::from_secs(60))
+        .build()
+        .expect("TLS backend should initialise")
+}
+
+pub async fn send(client: &reqwest::Client, p: &Prepared) -> Result<Response> {
+    let method = reqwest::Method::from_bytes(p.method.as_bytes())
+        .map_err(|_| Error::InvalidMethod(p.method.clone()))?;
+    let url = reqwest::Url::parse(&p.url).map_err(|e| Error::InvalidUrl(format!("{}: {e}", p.url)))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(Error::InvalidUrl(format!("unsupported scheme: {}", url.scheme())));
+    }
+
+    let mut builder = client.request(method, url);
+    if !p.query.is_empty() {
+        builder = builder.query(&p.query);
+    }
+    let has_content_type = p.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+    for (name, value) in &p.headers {
+        let header_name = reqwest::header::HeaderName::from_bytes(name.trim().as_bytes())
+            .map_err(|e| Error::InvalidHeader { name: name.clone(), message: e.to_string() })?;
+        let header_value = reqwest::header::HeaderValue::from_str(value)
+            .map_err(|e| Error::InvalidHeader { name: name.clone(), message: e.to_string() })?;
+        builder = builder.header(header_name, header_value);
+    }
+    builder = match &p.auth {
+        Some(Auth::Bearer { token }) => builder.bearer_auth(token),
+        Some(Auth::Basic { username, password }) => builder.basic_auth(username, Some(password)),
+        None => builder,
+    };
+    let raw = match &p.body {
+        Some(Body::Json { content }) => Some((content, "application/json")),
+        Some(Body::Text { content }) => Some((content, "text/plain; charset=utf-8")),
+        _ => None,
+    };
+    if let Some((content, default_type)) = raw {
+        builder = builder.body(content.clone());
+        if !has_content_type {
+            builder = builder.header("content-type", default_type);
+        }
+    } else if let Some(Body::Form { fields }) = &p.body {
+        builder = builder.form(fields);
+    }
+
+    let start = Instant::now();
+    let resp = builder.send().await.map_err(describe)?;
+    let status = resp.status();
+    let headers: Vec<(String, String)> = resp
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+        .collect();
+    let bytes = resp.bytes().await.map_err(describe)?;
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+
+    let decoded = String::from_utf8_lossy(&bytes);
+    let binary = matches!(decoded, std::borrow::Cow::Owned(_));
+    let is_json_type = headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.contains("json"));
+    let looks_json = is_json_type || decoded.trim_start().starts_with(['{', '[']);
+    let pretty = if looks_json && !binary { pretty_json(&decoded) } else { None };
+    let json = pretty.is_some();
+    let body = pretty.unwrap_or_else(|| decoded.into_owned());
+    Ok(Response {
+        status: status.as_u16(),
+        status_text: status.canonical_reason().unwrap_or("").to_string(),
+        headers,
+        body,
+        json,
+        binary,
+        size: bytes.len(),
+        elapsed_ms,
+    })
+}
+
+/// Re-indent JSON by streaming it from parser to printer. Unlike parsing in
+/// JavaScript (or into a `serde_json::Value`), this keeps key order and keeps
+/// 64-bit integer IDs exact instead of rounding them to the nearest double.
+fn pretty_json(text: &str) -> Option<String> {
+    let mut de = serde_json::Deserializer::from_str(text);
+    let mut out = Vec::with_capacity(text.len() + text.len() / 2);
+    serde_transcode::transcode(&mut de, &mut serde_json::Serializer::pretty(&mut out)).ok()?;
+    de.end().ok()?;
+    String::from_utf8(out).ok()
+}
+
+/// reqwest's top-level message is often just "error sending request";
+/// the useful part (DNS failure, refused, TLS) is in the source chain.
+fn describe(e: reqwest::Error) -> Error {
+    let mut msg = e.to_string();
+    let mut source = std::error::Error::source(&e);
+    while let Some(s) = source {
+        msg.push_str(": ");
+        msg.push_str(&s.to_string());
+        source = s.source();
+    }
+    Error::Http(msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{body_json, header, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn vars(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[tokio::test]
+    async fn sends_interpolated_request() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/users"))
+            .and(query_param("page", "2"))
+            .and(header("authorization", "Bearer s3cret"))
+            .and(header("content-type", "application/json"))
+            .and(body_json(serde_json::json!({ "name": "soap" })))
+            .respond_with(
+                ResponseTemplate::new(201)
+                    .insert_header("content-type", "application/json")
+                    .set_body_string(r#"{"zeta":1234567890123456789,"alpha":[true]}"#),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut req = Request {
+            method: "post".into(),
+            url: "{{base}}/users".into(),
+            auth: Some(Auth::Bearer { token: "{{token}}".into() }),
+            body: Some(Body::Json { content: r#"{"name":"{{who}}"}"#.into() }),
+            ..Default::default()
+        };
+        req.query.insert("page".into(), "2".into());
+        let v = vars(&[("base", &server.uri()), ("token", "s3cret"), ("who", "soap")]);
+
+        let resp = send(&default_client(), &prepare(&req, &v).unwrap()).await.unwrap();
+        assert_eq!(resp.status, 201);
+        assert_eq!(resp.status_text, "Created");
+        assert!(resp.json);
+        assert_eq!(resp.body, "{\n  \"zeta\": 1234567890123456789,\n  \"alpha\": [\n    true\n  ]\n}");
+        assert!(!resp.binary);
+
+        // Every undefined variable is reported at once, before anything is sent.
+        match prepare(&req, &vars(&[])).unwrap_err() {
+            Error::MissingVars { undefined, .. } => assert_eq!(undefined, ["base", "token", "who"]),
+            other => panic!("unexpected: {other}"),
+        }
+
+        let file = Request { url: "file:///etc/passwd".into(), ..Default::default() };
+        let err = send(&default_client(), &prepare(&file, &vars(&[])).unwrap()).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidUrl(_)));
+    }
+
+    #[tokio::test]
+    async fn keeps_cookies_between_requests() {
+        let server = MockServer::start().await;
+        Mock::given(path("/login"))
+            .respond_with(ResponseTemplate::new(200).insert_header("set-cookie", "session=abc; Path=/"))
+            .mount(&server)
+            .await;
+        Mock::given(path("/me"))
+            .and(header("cookie", "session=abc"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+
+        let client = default_client();
+        let get = |p: &str| Prepared {
+            method: "GET".into(),
+            url: format!("{}{p}", server.uri()),
+            query: vec![],
+            headers: vec![],
+            auth: None,
+            body: None,
+        };
+        assert_eq!(send(&client, &get("/login")).await.unwrap().status, 200);
+        assert_eq!(send(&client, &get("/me")).await.unwrap().status, 200);
+        // A fresh client starts with an empty jar.
+        assert_eq!(send(&default_client(), &get("/me")).await.unwrap().status, 404);
+    }
+
+}

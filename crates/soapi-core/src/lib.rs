@@ -1,0 +1,19 @@
+//! No GUI dependencies here, so the same core can back a CLI as well as the app.
+
+mod collection;
+mod environment;
+mod error;
+mod http;
+mod interpolate;
+mod model;
+mod postman;
+
+pub use collection::{Collection, Node};
+pub use environment::{EnvVar, SecretStore};
+pub use error::{Error, Result};
+pub use http::{Prepared, Response, default_client, prepare, send};
+pub use model::{Auth, Body, Environment, Request};
+pub use postman::ImportReport;
+
+/// Re-exported so the app can hold a `reqwest::Client` without its own dependency.
+pub use reqwest;

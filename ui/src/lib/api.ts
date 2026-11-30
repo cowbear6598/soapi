@@ -1,0 +1,80 @@
+// Keep in sync with src-tauri/src/commands.rs.
+import { invoke } from '@tauri-apps/api/core'
+
+export type Auth =
+  | { type: 'bearer'; token: string }
+  | { type: 'basic'; username: string; password: string }
+
+export type Body =
+  | { type: 'json'; content: string }
+  | { type: 'text'; content: string }
+  | { type: 'form'; fields: Record<string, string> }
+
+export interface Request {
+  method: string
+  url: string
+  query?: Record<string, string>
+  headers?: Record<string, string>
+  auth?: Auth | null
+  body?: Body | null
+}
+
+export type Node =
+  | { kind: 'folder'; name: string; path: string; children: Node[] }
+  | { kind: 'request'; name: string; path: string; method: string }
+
+export interface Response {
+  status: number
+  status_text: string
+  headers: [string, string][]
+  /** Already pretty-printed (in Rust, exactly) when `json` is true. */
+  body: string
+  json: boolean
+  binary: boolean
+  size: number
+  elapsed_ms: number
+}
+
+/** `stored` is only set when loading: whether the keychain already holds a value. */
+export interface EnvRow {
+  name: string
+  value: string
+  secret: boolean
+  stored?: boolean
+}
+
+export interface ImportReport {
+  folders: string[]
+  environments: string[]
+  requests: number
+  secrets: number
+  warnings: string[]
+}
+
+export interface CollectionInfo {
+  name: string
+  path: string
+}
+
+export const api = {
+  listCollections: () => invoke<CollectionInfo[]>('list_collections'),
+  createCollection: (name: string) => invoke<string>('create_collection', { name }),
+  openCollection: (path: string) => invoke<Node[]>('open_collection', { path }),
+  tree: () => invoke<Node[]>('tree'),
+  loadRequest: (path: string) => invoke<Request>('load_request', { path }),
+  saveRequest: (path: string, request: Request) => invoke<void>('save_request', { path, request }),
+  createRequest: (folder: string, name: string, request?: Request) =>
+    invoke<string>('create_request', { folder, name, request }),
+  createFolder: (parent: string, name: string) => invoke<string>('create_folder', { parent, name }),
+  deleteNode: (path: string) => invoke<void>('delete_node', { path }),
+  listEnvironments: () => invoke<string[]>('list_environments'),
+  loadEnvironment: (name: string) => invoke<EnvRow[]>('load_environment', { name }),
+  saveEnvironment: (name: string, rows: EnvRow[]) => invoke<void>('save_environment', { name, rows }),
+  createEnvironment: (name: string) => invoke<void>('create_environment', { name }),
+  deleteEnvironment: (name: string) => invoke<void>('delete_environment', { name }),
+  importPostman: (paths: string[]) => invoke<ImportReport>('import_postman', { paths }),
+  exportCollection: (path: string) => invoke<void>('export_collection', { path }),
+  exportEnvironment: (name: string, path: string) => invoke<void>('export_environment', { name, path }),
+  sendRequest: (request: Request, env: string | null) => invoke<Response>('send_request', { request, env }),
+  clearCookies: () => invoke<void>('clear_cookies'),
+}
