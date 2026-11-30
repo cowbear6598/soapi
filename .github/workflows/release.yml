@@ -1,16 +1,43 @@
+# Every push to main releases the version in src-tauri/Cargo.toml, unless that
+# version is already published: bump the version to ship a new release.
 # Builds are unsigned: macOS Gatekeeper and Windows SmartScreen will warn.
 name: release
 
 on:
   push:
-    tags: ['v*']
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      released: ${{ steps.v.outputs.released }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' src-tauri/Cargo.toml | head -n1)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # A leftover draft from a failed run doesn't count; only a published release does.
+          draft=$(gh release view "v$version" --json isDraft -q .isDraft 2>/dev/null || echo missing)
+          echo "released=$([ "$draft" = false ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "v$version published already: $([ "$draft" = false ] && echo yes || echo no)"
+
   build:
+    needs: version
+    if: needs.version.outputs.released == 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -24,13 +51,13 @@ jobs:
     runs-on: ${{ matrix.platform }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: pnpm/action-setup@v4
         with:
           version: 10
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: pnpm
@@ -49,13 +76,24 @@ jobs:
 
       - run: cargo test --workspace
 
+      # Uploads into a draft; the publish job makes it public once every platform built.
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tauriScript: pnpm tauri
           args: ${{ matrix.args }}
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'soapi-v__VERSION__' }}
-          releaseName: soapi ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
+          tagName: v__VERSION__
+          releaseName: soapi v__VERSION__
           releaseDraft: true
           prerelease: false
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: gh release edit "v$VERSION" -R "$REPO" --draft=false --latest
