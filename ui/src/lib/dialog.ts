@@ -1,4 +1,4 @@
-import { confirm } from '@tauri-apps/plugin-dialog'
+import { confirm, open } from '@tauri-apps/plugin-dialog'
 
 export const confirmWarn = (message: string) => confirm(message, { title: 'soapi', kind: 'warning' })
 
@@ -9,4 +9,9 @@ export async function attempt(fn: () => Promise<unknown>, onerror: (msg: string)
   } catch (e) {
     onerror(String(e))
   }
+}
+
+export async function pickJsonFiles(title: string): Promise<string[]> {
+  const picked = await open({ multiple: true, title, filters: [{ name: 'JSON', extensions: ['json'] }] })
+  return Array.isArray(picked) ? picked : picked ? [picked] : []
 }

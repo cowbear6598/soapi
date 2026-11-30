@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { save as saveDialog } from '@tauri-apps/plugin-dialog'
   import { api, type EnvRow } from './api'
-  import { attempt, confirmWarn } from './dialog'
+  import { attempt, confirmWarn, pickJsonFiles } from './dialog'
   import { keepTrailingBlank } from './draft'
   import Modal from './Modal.svelte'
 
@@ -72,6 +72,18 @@
     })
   }
 
+  async function importEnv() {
+    if (!(await guardDirty())) return
+    const paths = await pickJsonFiles('Import Postman environment')
+    if (!paths.length) return
+    await run(async () => {
+      const report = await api.importPostman(paths, true)
+      await onchanged()
+      if (report.environments.length) await load(report.environments[0])
+      if (report.warnings.length) onerror(report.warnings.join('\n'))
+    })
+  }
+
   /** Exports the saved file, so it is disabled while there are unsaved edits. */
   async function exportEnv() {
     const path = await saveDialog({
@@ -94,6 +106,7 @@
         <button class="env" class:active={name === current} onclick={() => select(name)}>{name}</button>
       {/each}
       <button class="ghost add" onclick={create}>+ New</button>
+      <button class="ghost add" onclick={importEnv}>Import</button>
     </aside>
 
     <main>
@@ -113,7 +126,7 @@
             <div class="grid">
               <input class="mono" placeholder="name" spellcheck="false" bind:value={row.name} oninput={keepBlank} />
               {#if row.secret}
-                <input class="mono" type="password" placeholder={row.stored ? '•••••• in keychain (leave empty to keep)' : 'value (saved to keychain)'} bind:value={row.value} oninput={keepBlank} />
+                <input class="mono" type="password" placeholder={row.stored ? 'in keychain' : 'value'} bind:value={row.value} oninput={keepBlank} />
               {:else}
                 <input class="mono" placeholder="value" spellcheck="false" bind:value={row.value} oninput={keepBlank} />
               {/if}
@@ -122,12 +135,6 @@
             </div>
           {/each}
         </div>
-        <p class="hint muted">
-          Plain values are saved to <span class="mono">environments/{current}.toml</span> and can be committed.
-          Secret values go to the OS keychain on this machine only; the file stores just their names.
-        </p>
-      {:else}
-        <div class="empty muted">Create an environment to define variables like <span class="mono">{'{{base_url}}'}</span>.</div>
       {/if}
       <div class="actions">
         <button class="ghost" onclick={close}>Close</button>
@@ -152,7 +159,5 @@
   .grid input[type='checkbox'] { justify-self: center; accent-color: var(--accent); }
   .grid button { padding: 0; }
   .rows { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
-  .hint { font-size: 12px; margin: 0; }
-  .empty { margin: auto; }
-  .actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: auto; }
 </style>

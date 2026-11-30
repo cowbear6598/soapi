@@ -1,5 +1,3 @@
-//! macOS Keychain, Windows Credential Manager, or Secret Service on Linux.
-
 use std::collections::HashMap;
 
 use keyring::{Entry, Error as KeyringError};

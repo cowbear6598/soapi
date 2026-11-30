@@ -1,12 +1,11 @@
-//! Postman Collection v2.1 and environment files. Parsed as loose JSON rather
-//! than typed structs because real exports vary a lot (a URL may be a string or
+//! Parsed as loose JSON rather than typed structs because real Postman exports vary a lot (a URL may be a string or
 //! an object, auth params may be arrays or objects, `request` may be a bare URL).
 
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::collection::join;
+use crate::collection::{ENV_DIR, join};
 use crate::{Auth, Body, Collection, EnvVar, Error, Node, Request, Result, SecretStore};
 
 const SCHEMA: &str = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
@@ -31,24 +30,33 @@ impl Collection {
     /// Import a Postman collection (into a new top-level folder) or a Postman
     /// environment (as a new environment). Names that already exist get a suffix.
     pub fn import_postman(&self, json: &str, store: &dyn SecretStore, report: &mut ImportReport) -> Result<()> {
-        let v: Value = serde_json::from_str(json).map_err(|e| Error::Import(e.to_string()))?;
-        if let Some(items) = v.get("item").and_then(Value::as_array) {
-            self.import_collection(&v, items, store, report)
-        } else if let Some(values) = v.get("values").and_then(Value::as_array) {
-            let name = self.unique_name(|n| format!("environments/{n}.toml"), &safe_name(str_at(&v, "name")))?;
-            let vars = values
-                .iter()
-                .filter(|x| x.get("enabled").and_then(Value::as_bool) != Some(false))
-                .filter_map(|x| {
-                    let key = x.get("key")?.as_str()?;
-                    let secret = str_at(x, "type") == "secret" || looks_sensitive(key);
-                    Some(EnvVar { name: key.to_string(), value: text(x.get("value")), secret, stored: false })
-                })
-                .collect::<Vec<_>>();
-            self.import_env(&name, &vars, store, report)
-        } else {
-            Err(Error::Import("not a Postman collection or environment".into()))
+        let v = parse_json(json)?;
+        match v.get("item").and_then(Value::as_array) {
+            Some(items) => self.import_collection(&v, items, store, report),
+            None => self.import_environment_value(&v, store, report),
         }
+    }
+
+    /// Like `import_postman`, but refuses collection files.
+    pub fn import_postman_environment(&self, json: &str, store: &dyn SecretStore, report: &mut ImportReport) -> Result<()> {
+        self.import_environment_value(&parse_json(json)?, store, report)
+    }
+
+    fn import_environment_value(&self, v: &Value, store: &dyn SecretStore, report: &mut ImportReport) -> Result<()> {
+        let Some(values) = v.get("values").and_then(Value::as_array) else {
+            return Err(Error::Import("not a Postman environment".into()));
+        };
+        let name = self.unique_name(|n| format!("{ENV_DIR}/{n}.toml"), &safe_name(str_at(v, "name")))?;
+        let vars = values
+            .iter()
+            .filter(|x| x.get("enabled").and_then(Value::as_bool) != Some(false))
+            .filter_map(|x| {
+                let key = x.get("key")?.as_str()?;
+                let secret = str_at(x, "type") == "secret" || looks_sensitive(key);
+                Some(EnvVar { name: key.to_string(), value: text(x.get("value")), secret, stored: false })
+            })
+            .collect::<Vec<_>>();
+        self.import_env(&name, &vars, store, report)
     }
 
     fn import_collection(&self, v: &Value, items: &[Value], store: &dyn SecretStore, report: &mut ImportReport) -> Result<()> {
@@ -74,7 +82,7 @@ impl Collection {
             })
             .collect();
         if !vars.is_empty() {
-            let env = self.unique_name(|n| format!("environments/{n}.toml"), &folder)?;
+            let env = self.unique_name(|n| format!("{ENV_DIR}/{n}.toml"), &folder)?;
             report.warnings.push(format!("{folder}: collection variables were imported as environment \"{env}\""));
             self.import_env(&env, &vars, store, report)?;
         }
@@ -354,7 +362,10 @@ fn looks_sensitive(key: &str) -> bool {
     SENSITIVE.iter().any(|s| key.contains(s))
 }
 
-/// A Postman name made safe as a single file or folder name.
+fn parse_json(json: &str) -> Result<Value> {
+    serde_json::from_str(json).map_err(|e| Error::Import(e.to_string()))
+}
+
 fn safe_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -453,7 +464,6 @@ mod tests {
         assert!(matches!(upload.body, Some(Body::Form { ref fields }) if fields.len() == 1));
         assert_eq!(c.load_request("Shop API/Health.toml").unwrap().url, "https://shop.dev/health");
 
-        // The likely credential went to the secret store, not the file.
         let env_file = std::fs::read_to_string(dir.path().join("environments/Shop Dev.toml")).unwrap();
         assert!(env_file.contains("access_token") && !env_file.contains("abc") && !env_file.contains("old"));
         assert_eq!(store.load(c.id(), "Shop Dev").unwrap()["access_token"], "abc");
@@ -463,7 +473,6 @@ mod tests {
         c.import_postman(COLLECTION, &store, &mut again).unwrap();
         assert_eq!(again.folders, ["Shop API (2)"]);
 
-        // Export, then import into a fresh collection: requests survive the trip.
         let exported = c.export_postman_collection().unwrap();
         let other_dir = tempfile::tempdir().unwrap();
         let other = Collection::open(other_dir.path()).unwrap();
@@ -476,7 +485,6 @@ mod tests {
         assert_eq!(other.load_request(&format!("{root}/Shop API/Users/Get user.toml")).unwrap(), get);
         assert_eq!(other.load_request(&format!("{root}/Shop API/Users/Create user.toml")).unwrap(), create);
 
-        // Exported environments never contain secret values.
         let env_json = c.export_postman_environment("Shop Dev").unwrap();
         assert!(env_json.contains("access_token") && !env_json.contains("abc"), "{env_json}");
     }

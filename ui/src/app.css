@@ -27,9 +27,9 @@
 html, body, #app { margin: 0; height: 100%; overflow: hidden; }
 body { user-select: none; -webkit-user-select: none; }
 
-input, select, textarea, button { font: inherit; color: inherit; }
+input, textarea, button { font: inherit; color: inherit; }
 
-input, select {
+input {
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 5px;
@@ -39,7 +39,7 @@ input, select {
   user-select: text;
   -webkit-user-select: text;
 }
-input:focus, select:focus { border-color: var(--blue); }
+input:focus { border-color: var(--blue); }
 input::placeholder { color: var(--faint); }
 
 button {
@@ -80,3 +80,18 @@ button.danger:hover:not(:disabled) { color: var(--red); }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-corner { background: transparent; }
+
+/* Dropdown menus (Popover / Select) */
+.menu {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 20;
+  min-width: 100%; max-height: 60vh; overflow: auto; padding: 4px;
+  display: flex; flex-direction: column; gap: 1px;
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.menu button { background: none; border: none; text-align: left; padding: 5px 10px; border-radius: 4px; }
+.menu button.active { background: var(--hover); }
+.menu button.selected { background: color-mix(in srgb, currentColor 16%, transparent); box-shadow: inset 2px 0 0 currentColor; }
+.menu button.selected:hover, .menu button.selected.active { background: color-mix(in srgb, currentColor 24%, transparent); }
+.menu hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; width: 100%; }
+.strong { font-weight: 700; }

@@ -45,12 +45,10 @@
   <div class="content">
     {#if error && !sending}
       <div class="error mono">{error}</div>
-    {:else if !response}
-      <div class="empty muted">{sending ? '' : 'Send a request to see the response.  ⌘↵'}</div>
-    {:else if tab === 'body'}
+    {:else if response && tab === 'body'}
       {#if response.binary}<div class="note muted">Body is not valid UTF-8; shown lossily.</div>{/if}
       <Editor value={response.body} readonly lang={response.json ? 'json' : 'text'} />
-    {:else}
+    {:else if response}
       <table class="headers mono">
         <tbody>
           {#each response.headers as [k, v], i (i)}
@@ -73,7 +71,6 @@
   .status.client { color: var(--yellow); }
   .status.server { color: var(--red); }
   .content { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
-  .empty { margin: auto; }
   .error { margin: 16px; padding: 12px; border: 1px solid rgba(240, 113, 120, 0.35); background: rgba(240, 113, 120, 0.08); border-radius: 6px; color: var(--red); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
   .note { padding: 6px 12px; font-size: 12px; }
   .headers { border-collapse: collapse; margin: 8px 12px; font-size: 12px; user-select: text; -webkit-user-select: text; }

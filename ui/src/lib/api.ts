@@ -59,7 +59,7 @@ export interface CollectionInfo {
 export const api = {
   listCollections: () => invoke<CollectionInfo[]>('list_collections'),
   createCollection: (name: string) => invoke<string>('create_collection', { name }),
-  openCollection: (path: string) => invoke<Node[]>('open_collection', { path }),
+  openCollection: (path: string) => invoke<{ tree: Node[]; envs: string[] }>('open_collection', { path }),
   tree: () => invoke<Node[]>('tree'),
   loadRequest: (path: string) => invoke<Request>('load_request', { path }),
   saveRequest: (path: string, request: Request) => invoke<void>('save_request', { path, request }),
@@ -72,7 +72,8 @@ export const api = {
   saveEnvironment: (name: string, rows: EnvRow[]) => invoke<void>('save_environment', { name, rows }),
   createEnvironment: (name: string) => invoke<void>('create_environment', { name }),
   deleteEnvironment: (name: string) => invoke<void>('delete_environment', { name }),
-  importPostman: (paths: string[]) => invoke<ImportReport>('import_postman', { paths }),
+  importPostman: (paths: string[], environmentsOnly = false) =>
+    invoke<ImportReport>('import_postman', { paths, environmentsOnly }),
   exportCollection: (path: string) => invoke<void>('export_collection', { path }),
   exportEnvironment: (name: string, path: string) => invoke<void>('export_environment', { name, path }),
   sendRequest: (request: Request, env: string | null) => invoke<Response>('send_request', { request, env }),

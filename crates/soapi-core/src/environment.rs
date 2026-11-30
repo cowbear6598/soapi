@@ -30,7 +30,7 @@ pub struct EnvVar {
 impl Collection {
     pub fn env_vars(&self, env: &str, store: &dyn SecretStore) -> Result<Vec<EnvVar>> {
         let e = self.load_environment(env)?;
-        let stored = store.load(self.id(), env)?;
+        let stored = self.stored_secrets(&e, env, store)?;
         let plain = e.vars.into_iter().map(|(name, value)| EnvVar { name, value, secret: false, stored: false });
         let secret = e.secrets.into_iter().map(|name| EnvVar {
             stored: stored.contains_key(&name),
@@ -66,6 +66,11 @@ impl Collection {
         self.save_environment(env, &file)
     }
 
+    /// Skips the keychain round trip (and any OS prompt) when the file declares no secrets.
+    fn stored_secrets(&self, e: &Environment, env: &str, store: &dyn SecretStore) -> Result<HashMap<String, String>> {
+        if e.secrets.is_empty() { Ok(HashMap::new()) } else { store.load(self.id(), env) }
+    }
+
     pub fn delete_environment(&self, env: &str, store: &dyn SecretStore) -> Result<()> {
         store.save(self.id(), env, &HashMap::new())?;
         self.delete_environment_file(env)
@@ -74,7 +79,7 @@ impl Collection {
     /// Like `crate::prepare`, with variables from `env` and its secrets.
     pub fn prepare(&self, req: &Request, env: &str, store: &dyn SecretStore) -> Result<Prepared> {
         let e = self.load_environment(env)?;
-        let mut stored = store.load(self.id(), env)?;
+        let mut stored = self.stored_secrets(&e, env, store)?;
         let mut vars: HashMap<String, String> = e.vars.into_iter().collect();
         for name in &e.secrets {
             if let Some(value) = stored.remove(name) {
@@ -152,12 +157,10 @@ mod tests {
         };
         send_ok(&c).await;
 
-        // Saving the editor again with the secret left blank keeps the stored value.
         c.update_environment("dev", &[var("base", &server.uri(), false), var("token", "", true)], &store)
             .unwrap();
         send_ok(&c).await;
 
-        // A secret declared but never set on this machine is reported as such.
         c.create_environment("prod").unwrap();
         c.update_environment("prod", &[var("token", "", true)], &store).unwrap();
         match c.prepare(&req, "prod", &store).unwrap_err() {

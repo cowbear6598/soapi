@@ -58,10 +58,9 @@ impl AppState {
     }
 }
 
-/// New collections go in `~/soapi/<name>`, so creating one only needs a name.
-/// Not ~/Documents: macOS asks for permission there (again after each dev rebuild).
+/// New collections go in `~/Documents/soapi/<name>`, so creating one only needs a name.
 fn collections_dir(app: &AppHandle) -> Res<PathBuf> {
-    let dir = app.path().home_dir().map_err(|e| e.to_string())?.join("soapi");
+    let dir = app.path().document_dir().map_err(|e| e.to_string())?.join("soapi");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
 }
@@ -78,7 +77,7 @@ pub fn list_collections(app: AppHandle) -> Res<Vec<CollectionInfo>> {
     let mut list: Vec<CollectionInfo> = std::fs::read_dir(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .filter_map(|e| e.ok())
-        .filter(|e| e.path().is_dir())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| {
             let name = e.file_name().to_str()?.to_string();
             (!name.starts_with('.')).then(|| CollectionInfo { name, path: e.path().to_string_lossy().into_owned() })
@@ -88,21 +87,26 @@ pub fn list_collections(app: AppHandle) -> Res<Vec<CollectionInfo>> {
     Ok(list)
 }
 
-/// Returns the new folder's path; the UI then opens it like any other.
 #[tauri::command(async)]
 pub fn create_collection(app: AppHandle, name: String) -> Res<String> {
     let c = Collection::create(&collections_dir(&app)?, &name)?;
     Ok(c.root().to_string_lossy().into_owned())
 }
 
+#[derive(Serialize)]
+pub struct OpenedCollection {
+    tree: Vec<Node>,
+    envs: Vec<String>,
+}
+
 #[tauri::command(async)]
-pub fn open_collection(state: State<'_, AppState>, path: String) -> Res<Vec<Node>> {
+pub fn open_collection(state: State<'_, AppState>, path: String) -> Res<OpenedCollection> {
     let c = Collection::open(path)?;
-    let tree = c.tree()?;
+    let opened = OpenedCollection { tree: c.tree()?, envs: c.environments()? };
     *state.collection.lock().unwrap() = Some(c);
     // Cookies from one project must not leak into another.
     state.reset_client();
-    Ok(tree)
+    Ok(opened)
 }
 
 #[tauri::command(async)]
@@ -160,15 +164,19 @@ pub fn delete_environment(state: State<'_, AppState>, name: String) -> Res<()> {
     Ok(state.collection()?.delete_environment(&name, &Keychain)?)
 }
 
-/// A file that fails to import is reported as a warning so the others still go through.
+/// A file that fails to import becomes a warning instead of aborting the rest.
+/// `environments_only` refuses collection files (the environment editor's Import).
 #[tauri::command(async)]
-pub fn import_postman(state: State<'_, AppState>, paths: Vec<String>) -> Res<ImportReport> {
+pub fn import_postman(state: State<'_, AppState>, paths: Vec<String>, environments_only: bool) -> Res<ImportReport> {
     let c = state.collection()?;
     let mut report = ImportReport::default();
     for path in paths {
         let result = std::fs::read_to_string(&path)
             .map_err(|e| soapi_core::Error::Import(e.to_string()))
-            .and_then(|json| c.import_postman(&json, &Keychain, &mut report));
+            .and_then(|json| match environments_only {
+                true => c.import_postman_environment(&json, &Keychain, &mut report),
+                false => c.import_postman(&json, &Keychain, &mut report),
+            });
         if let Err(e) = result {
             let file = std::path::Path::new(&path).file_name().map_or(path.clone(), |f| f.to_string_lossy().into_owned());
             report.warnings.push(format!("{file}: {e}"));
