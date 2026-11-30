@@ -27,6 +27,7 @@ fn main() {
             commands::create_request,
             commands::create_folder,
             commands::move_node,
+            commands::rename_node,
             commands::delete_node,
             commands::list_environments,
             commands::load_environment,

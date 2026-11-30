@@ -20,6 +20,21 @@ export function setMethod(nodes: Node[], path: string, method: string) {
   }
 }
 
+/** `from` and everything under it now live at `to`. */
+export function renameNode(nodes: Node[], from: string, to: string) {
+  const rebase = (n: Node) => {
+    n.path = to + n.path.slice(from.length)
+    if (n.kind === 'folder') n.children.forEach(rebase)
+  }
+  for (const n of nodes) {
+    if (n.path === from) {
+      n.name = baseName(to).replace(/\.toml$/, '')
+      return rebase(n)
+    }
+    if (n.kind === 'folder' && isWithin(from, n.path)) return renameNode(n.children, from, to)
+  }
+}
+
 /** `folder` `""` is the top level. */
 export function setChildren(nodes: Node[], folder: string, children: Node[]) {
   if (!folder) return void nodes.splice(0, nodes.length, ...children)

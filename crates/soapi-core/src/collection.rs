@@ -120,7 +120,7 @@ impl Collection {
     /// `anchor` is a sibling's file name in `folder`; without one the node goes last.
     pub fn move_node(&self, from: &str, folder: &str, anchor: Option<&str>, after: bool) -> Result<String> {
         let src = self.resolve(from)?;
-        let (old_folder, name) = from.rsplit_once('/').unwrap_or(("", from));
+        let (old_folder, name) = split_parent(from);
         if folder == from || folder.starts_with(&format!("{from}/")) {
             return Err(Error::InvalidPath(folder.to_string()));
         }
@@ -141,6 +141,31 @@ impl Collection {
             entries(&dir, folder.is_empty())?.into_iter().map(|(n, _)| n).filter(|n| n != name).collect();
         let at = anchor.and_then(|a| names.iter().position(|n| n == a)).map_or(names.len(), |i| i + after as usize);
         names.insert(at, name.to_string());
+        write_order(&dir, names)?;
+        Ok(to)
+    }
+
+    /// Rename a request (`name` without `.toml`) or folder in place, keeping its position.
+    pub fn rename(&self, rel: &str, name: &str) -> Result<String> {
+        let src = self.resolve(rel)?;
+        let (folder, old) = split_parent(rel);
+        let name = file_name(name)?;
+        let new = if src.is_dir() { name.to_string() } else { format!("{name}.toml") };
+        let to = join(folder, &new);
+        let dir = self.folder_dir(folder)?;
+        let mut names: Vec<String> = entries(&dir, folder.is_empty())?.into_iter().map(|(n, _)| n).collect();
+        // On a case-insensitive disk `dest` exists for a case-only rename of `src`
+        // itself; only a sibling listed under exactly the new name is a clash.
+        let case_only = new.to_lowercase() == old.to_lowercase();
+        let dest = self.resolve(&to)?;
+        if dest.exists() && (!case_only || names.contains(&new)) {
+            return Err(Error::AlreadyExists(to));
+        }
+        fs::rename(&src, &dest).map_err(|e| io(&src, e))?;
+        // Pin the current display order so the new name doesn't re-sort.
+        for n in names.iter_mut().filter(|n| *n == old) {
+            *n = new.clone();
+        }
         write_order(&dir, names)?;
         Ok(to)
     }
@@ -190,8 +215,7 @@ impl Collection {
         let path = self.resolve(rel)?;
         let result = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
         result.map_err(|e| io(&path, e))?;
-        let name = rel.rsplit('/').next().unwrap_or(rel);
-        forget_order(path.parent().unwrap_or(&self.root), name)
+        forget_order(path.parent().unwrap_or(&self.root), split_parent(rel).1)
     }
 
     pub fn environments(&self) -> Result<Vec<String>> {
@@ -347,6 +371,11 @@ fn file_name(name: &str) -> Result<&str> {
     if bad { Err(Error::InvalidPath(name.to_string())) } else { Ok(name) }
 }
 
+/// `("a/b", "c.toml")` for `"a/b/c.toml"`; the parent is `""` at the top level.
+fn split_parent(rel: &str) -> (&str, &str) {
+    rel.rsplit_once('/').unwrap_or(("", rel))
+}
+
 pub(crate) fn join(parent: &str, child: &str) -> String {
     if parent.is_empty() { child.to_string() } else { format!("{parent}/{child}") }
 }
@@ -448,6 +477,21 @@ mod tests {
         }
         c.create_folder("users", "sub").unwrap();
         assert!(c.move_node("users", "users/sub", None, false).is_err(), "a folder can't go inside itself");
+
+        assert_eq!(c.rename("users/health.toml", "ping").unwrap(), "users/ping.toml");
+        assert_eq!(c.rename("users", "people").unwrap(), "people");
+        assert!(c.rename("people/ping.toml", "create user").is_err());
+        let tree = c.tree().unwrap();
+        assert_eq!(names(&tree), ["people", "admin"]);
+        match &tree[0] {
+            Node::Folder { children, .. } => assert_eq!(names(children), ["ping", "create user", "sub"]),
+            other => panic!("{other:?}"),
+        }
+        // Also where no order file exists yet: the item must not jump to its alphabetical spot.
+        c.create_request("people/sub", "a", &Request::default()).unwrap();
+        c.create_request("people/sub", "b", &Request::default()).unwrap();
+        c.rename("people/sub/a.toml", "z").unwrap();
+        assert_eq!(names(&c.children("people/sub").unwrap()), ["z", "b"]);
     }
 
     #[test]

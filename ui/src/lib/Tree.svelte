@@ -1,8 +1,24 @@
+<script lang="ts" module>
+  import type { Node } from './api'
+
+  /** What the tree can ask its owner to do; passed down unchanged to nested folders. */
+  export interface TreeOps {
+    select: (path: string) => void
+    newRequest: (folder: string) => void
+    newFolder: (parent: string) => void
+    remove: (node: Node) => void
+    move: (from: string, folder: string, anchor: string | null, after: boolean) => void
+    /** `null` name: the edit was cancelled. */
+    rename: (path: string, name: string | null) => void
+    context: (e: MouseEvent, node: Node) => void
+  }
+</script>
+
 <script lang="ts">
   import Icon from './Icon.svelte'
   import type { SvelteSet } from 'svelte/reactivity'
-  import type { Node } from './api'
   import { drag, endDrag, type DropZone } from './drag.svelte'
+  import RenameInput from './RenameInput.svelte'
   import { baseName, isWithin, parentOf } from './tree'
   import Tree from './Tree.svelte'
 
@@ -10,18 +26,16 @@
     nodes: Node[]
     selected: string | null
     collapsed: SvelteSet<string>
+    renaming: string | null
+    ops: TreeOps
     depth?: number
-    onselect: (path: string) => void
-    onnewrequest: (folder: string) => void
-    onnewfolder: (parent: string) => void
-    ondelete: (node: Node) => void
-    onmove: (from: string, folder: string, anchor: string | null, after: boolean) => void
   }
-  let { nodes, selected, collapsed, depth = 0, onselect, onnewrequest, onnewfolder, ondelete, onmove }: Props = $props()
+  let { nodes, selected, collapsed, renaming, ops, depth = 0 }: Props = $props()
 
   const toggle = (path: string) => (collapsed.has(path) ? collapsed.delete(path) : collapsed.add(path))
 
   function dragstart(e: DragEvent, node: Node) {
+    if (e.target !== e.currentTarget) return
     drag.path = node.path
     e.dataTransfer?.setData('text/plain', node.path)
     if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
@@ -46,8 +60,8 @@
     endDrag()
     if (!from || !target) return
     const zone = target.zone
-    if (zone === 'into') onmove(from, node.path, null, false)
-    else onmove(from, parentOf(node.path), baseName(node.path), zone === 'after')
+    if (zone === 'into') ops.move(from, node.path, null, false)
+    else ops.move(from, parentOf(node.path), baseName(node.path), zone === 'after')
   }
 
   function keyActivate(e: KeyboardEvent, fn: () => void) {
@@ -58,6 +72,14 @@
   }
 </script>
 
+{#snippet name(node: Node)}
+  {#if renaming === node.path}
+    <RenameInput value={node.name} onfinish={(n) => ops.rename(node.path, n)} />
+  {:else}
+    <span class="name">{node.name}</span>
+  {/if}
+{/snippet}
+
 {#each nodes as node (node.path)}
   <div
     class="item"
@@ -67,7 +89,7 @@
     class:drop-after={drag.target?.path === node.path && drag.target.zone === 'after'}
     class:drop-into={drag.target?.path === node.path && drag.target.zone === 'into'}
     style:padding-left="{6 + depth * 14}px"
-    draggable="true"
+    draggable={renaming !== node.path}
     role="treeitem"
     aria-selected={node.path === selected}
     tabindex="-1"
@@ -75,29 +97,30 @@
     ondragend={endDrag}
     ondragover={(e) => dragover(e, node)}
     ondrop={(e) => drop(e, node)}
+    oncontextmenu={(e) => ops.context(e, node)}
   >
     {#if node.kind === 'folder'}
       <div class="main" role="button" tabindex="0" onclick={() => toggle(node.path)} onkeydown={(e) => keyActivate(e, () => toggle(node.path))}>
         <span class="chevron" class:open={!collapsed.has(node.path)}><Icon name="chevron" size={14} /></span>
-        <span class="name">{node.name}</span>
+        {@render name(node)}
       </div>
       <span class="actions">
-        <button class="ghost" title="New request" onclick={() => onnewrequest(node.path)}><Icon name="plus" size={15} /></button>
-        <button class="ghost" title="New folder" onclick={() => onnewfolder(node.path)}><Icon name="folder-plus" size={15} /></button>
-        <button class="ghost danger" title="Delete folder" onclick={() => ondelete(node)}><Icon name="x" size={15} /></button>
+        <button class="ghost" title="New request" onclick={() => ops.newRequest(node.path)}><Icon name="plus" size={15} /></button>
+        <button class="ghost" title="New folder" onclick={() => ops.newFolder(node.path)}><Icon name="folder-plus" size={15} /></button>
+        <button class="ghost danger" title="Delete folder" onclick={() => ops.remove(node)}><Icon name="x" size={15} /></button>
       </span>
     {:else}
-      <div class="main" role="button" tabindex="0" onclick={() => onselect(node.path)} onkeydown={(e) => keyActivate(e, () => onselect(node.path))}>
+      <div class="main" role="button" tabindex="0" onclick={() => ops.select(node.path)} onkeydown={(e) => keyActivate(e, () => ops.select(node.path))}>
         <span class="method mono m-{node.method}">{node.method === 'DELETE' ? 'DEL' : node.method}</span>
-        <span class="name">{node.name}</span>
+        {@render name(node)}
       </div>
       <span class="actions">
-        <button class="ghost danger" title="Delete request" onclick={() => ondelete(node)}><Icon name="x" size={15} /></button>
+        <button class="ghost danger" title="Delete request" onclick={() => ops.remove(node)}><Icon name="x" size={15} /></button>
       </span>
     {/if}
   </div>
   {#if node.kind === 'folder' && !collapsed.has(node.path)}
-    <Tree nodes={node.children} {selected} {collapsed} depth={depth + 1} {onselect} {onnewrequest} {onnewfolder} {ondelete} {onmove} />
+    <Tree nodes={node.children} {selected} {collapsed} depth={depth + 1} {renaming} {ops} />
   {/if}
 {/each}
 

@@ -9,18 +9,20 @@
   import { emptyDraft, filledRows, toDraft, toRequest, type AuthType, type BodyType, type Draft } from './lib/draft'
   import Editor from './lib/Editor.svelte'
   import EnvEditor from './lib/EnvEditor.svelte'
+  import ContextMenu from './lib/ContextMenu.svelte'
   import Icon from './lib/Icon.svelte'
   import KeyValue from './lib/KeyValue.svelte'
   import Modal from './lib/Modal.svelte'
   import Popover from './lib/Popover.svelte'
   import Prompt from './lib/Prompt.svelte'
+  import RenameInput from './lib/RenameInput.svelte'
   import Resizer from './lib/Resizer.svelte'
   import ResponseView from './lib/ResponseView.svelte'
   import Select from './lib/Select.svelte'
-  import Tree from './lib/Tree.svelte'
+  import Tree, { type TreeOps } from './lib/Tree.svelte'
   import VarInput from './lib/VarInput.svelte'
   import { vars } from './lib/vars.svelte'
-  import { baseName, isWithin, removeNode, setChildren, setMethod } from './lib/tree'
+  import { baseName, isWithin, removeNode, renameNode, setChildren, setMethod } from './lib/tree'
   import { drag, endDrag } from './lib/drag.svelte'
 
   const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
@@ -71,6 +73,8 @@
   let showEnv = $state(false)
   let importReport = $state<ImportReport | null>(null)
   let prompt = $state<{ title: string; placeholder?: string; resolve: (v: string | null) => void } | null>(null)
+  let contextMenu = $state<{ x: number; y: number; node: Node } | null>(null)
+  let renaming = $state<{ path: string; where: 'tree' | 'title' } | null>(null)
 
   const rootName = $derived(root?.split(/[\\/]/).filter(Boolean).pop() ?? '')
   const currentName = $derived(current ? baseName(current).replace(/\.toml$/, '') : 'Untitled')
@@ -251,14 +255,19 @@
   // New and moved items land wherever the folder's order file puts them, so re-list that folder.
   const reloadFolder = async (folder: string) => setChildren(nodes, folder, await api.tree(folder))
 
+  /** Point the open request and collapsed folders at `from`'s new path. */
+  function rebasePaths(from: string, to: string) {
+    const rebase = (p: string) => (isWithin(p, from) ? to + p.slice(from.length) : p)
+    if (current) current = rebase(current)
+    const moved = [...collapsed].filter((p) => isWithin(p, from))
+    for (const p of moved) collapsed.delete(p)
+    for (const p of moved) collapsed.add(rebase(p))
+  }
+
   async function move(from: string, folder: string, anchor: string | null, after: boolean) {
     await run(async () => {
       const to = await api.moveNode(from, folder, anchor, after)
-      const rebase = (p: string) => (isWithin(p, from) ? to + p.slice(from.length) : p)
-      if (current) current = rebase(current)
-      const moved = [...collapsed].filter((p) => isWithin(p, from))
-      for (const p of moved) collapsed.delete(p)
-      for (const p of moved) collapsed.add(rebase(p))
+      rebasePaths(from, to)
       if (folder) collapsed.delete(folder)
       const children = await api.tree(folder)
       removeNode(nodes, from)
@@ -278,6 +287,26 @@
     const from = drag.path
     endDrag()
     if (from) move(from, '', null, false)
+  }
+
+  async function rename(path: string, name: string | null) {
+    renaming = null
+    if (!name) return
+    await run(async () => {
+      const to = await api.renameNode(path, name)
+      rebasePaths(path, to)
+      renameNode(nodes, path, to)
+    })
+  }
+
+  const ops: TreeOps = {
+    select,
+    newRequest,
+    newFolder,
+    remove,
+    move,
+    rename,
+    context: (e, node) => (contextMenu = { x: e.clientX, y: e.clientY, node }),
   }
 
   async function remove(node: Node) {
@@ -391,7 +420,13 @@
 
     <nav class="tree" ondragover={treeDragover} ondrop={treeDrop}>
       {#if root}
-        <Tree {nodes} selected={current} {collapsed} onselect={select} onnewrequest={newRequest} onnewfolder={newFolder} ondelete={remove} onmove={move} />
+        <Tree
+          {nodes}
+          selected={current}
+          {collapsed}
+          renaming={renaming?.where === 'tree' ? renaming.path : null}
+          {ops}
+        />
       {:else}
         <div class="start">
           <button class="primary" onclick={createCollection}>Create collection</button>
@@ -411,7 +446,15 @@
 
   <main bind:this={mainEl}>
     <header class="title">
-      <span class="name" class:dirty>{currentName}{dirty ? ' *' : ''}</span>
+      {#if current && renaming?.where === 'title' && renaming.path === current}
+        <RenameInput value={currentName} onfinish={(n) => rename(renaming!.path, n)} />
+      {:else if current}
+        <button class="ghost name" class:dirty onclick={() => current && (renaming = { path: current, where: 'title' })}>
+          {currentName}{dirty ? ' *' : ''}
+        </button>
+      {:else}
+        <span class="name">{currentName}</span>
+      {/if}
       {#if !current}<span class="badge muted">scratch</span>{/if}
     </header>
 
@@ -521,6 +564,19 @@
   />
 {/if}
 
+{#if contextMenu}
+  {@const node = contextMenu.node}
+  <ContextMenu x={contextMenu.x} y={contextMenu.y} onclose={() => (contextMenu = null)}>
+    {#if node.kind === 'folder'}
+      <button onclick={() => newRequest(node.path)}>New request</button>
+      <button onclick={() => newFolder(node.path)}>New folder</button>
+      <hr />
+    {/if}
+    <button onclick={() => (renaming = { path: node.path, where: 'tree' })}>Rename</button>
+    <button class="danger" onclick={() => remove(node)}>Delete</button>
+  </ContextMenu>
+{/if}
+
 {#if toast}<div class="toast" role="status">{toast}</div>{/if}
 
 <style>
@@ -541,8 +597,9 @@
   .footer button { font-size: 12px; }
 
   main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-  .title { display: flex; align-items: center; gap: 8px; padding: 8px 12px 0; }
-  .title .name { font-weight: 600; font-size: 14px; }
+  .title { display: flex; align-items: center; gap: 8px; padding: 8px 12px 0; min-height: 34px; }
+  .title .name { font-weight: 600; font-size: 14px; padding: 2px 4px; margin-left: -4px; color: var(--text); }
+  .title :global(.rename) { flex: 0 1 360px; font-weight: 600; font-size: 14px; }
   .badge { font-size: 11px; border: 1px solid var(--border); border-radius: 4px; padding: 0 6px; }
   .title .dirty { color: var(--red); }
   .spacer { flex: 1; }

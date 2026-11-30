@@ -72,6 +72,7 @@ export const api = {
   createRequest: (folder: string, name: string, request?: Request) =>
     invoke<string>('create_request', { folder, name, request }),
   createFolder: (parent: string, name: string) => invoke<string>('create_folder', { parent, name }),
+  renameNode: (path: string, name: string) => invoke<string>('rename_node', { path, name }),
   deleteNode: (path: string) => invoke<void>('delete_node', { path }),
   moveNode: (from: string, folder: string, anchor: string | null, after: boolean) =>
     invoke<string>('move_node', { from, folder, anchor, after }),

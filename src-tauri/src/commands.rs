@@ -160,6 +160,11 @@ pub fn move_node(state: State<'_, AppState>, from: String, folder: String, ancho
 }
 
 #[tauri::command(async)]
+pub fn rename_node(state: State<'_, AppState>, path: String, name: String) -> Res<String> {
+    Ok(state.collection()?.rename(&path, &name)?)
+}
+
+#[tauri::command(async)]
 pub fn delete_node(state: State<'_, AppState>, path: String) -> Res<()> {
     Ok(state.collection()?.delete(&path)?)
 }
