@@ -77,9 +77,13 @@ jobs:
       - run: cargo test --workspace
 
       # Uploads into a draft; the publish job makes it public once every platform built.
+      # Also signs the update bundles and merges each platform into latest.json,
+      # which installed apps poll (see plugins.updater in tauri.conf.json).
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
         with:
           tauriScript: pnpm tauri
           args: ${{ matrix.args }}

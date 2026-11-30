@@ -2,6 +2,8 @@
   import { onMount } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
   import { open, save as saveDialog } from '@tauri-apps/plugin-dialog'
+  import { relaunch } from '@tauri-apps/plugin-process'
+  import { check } from '@tauri-apps/plugin-updater'
   import { api, type CollectionInfo, type ImportReport, type Node, type Request, type Response } from './lib/api'
   import { attempt, choose, confirmWarn, pickJsonFiles } from './lib/dialog'
   import { emptyDraft, filledRows, toDraft, toRequest, type AuthType, type BodyType, type Draft } from './lib/draft'
@@ -330,7 +332,21 @@
     if (t === 'json' && !draft.bodyText.trim()) draft.bodyText = '{\n  \n}'
   }
 
+  /** Offers the newest GitHub release; dev builds skip it so they never replace themselves. */
+  async function checkForUpdate() {
+    const update = await check().catch(() => null)
+    if (!update) return
+    const go = await choose(`soapi ${update.version} is available (you have ${update.currentVersion}).`, 'Update and restart', 'Later')
+    if (!go || !(await guardDirty())) return
+    notify('Downloading update…')
+    await run(async () => {
+      await update.downloadAndInstall()
+      await relaunch()
+    })
+  }
+
   onMount(() => {
+    if (import.meta.env.PROD) checkForUpdate()
     loadCollections()
     const last = localStorage.getItem('collection')
     if (last) openCollection(last, true)

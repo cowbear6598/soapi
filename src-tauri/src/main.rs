@@ -10,6 +10,8 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let trust_file = app.path().app_data_dir()?.join("trusted-collections.json");
             app.manage(commands::AppState::new(trust_file));
