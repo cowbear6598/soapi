@@ -15,6 +15,10 @@ pub struct Keychain {
 
 /// Keyed by collection id (from `soapi.toml`, so it survives moving or cloning
 /// the folder) and environment. The value is that environment's secrets as JSON.
+fn account(collection: &str, env: &str) -> String {
+    format!("{collection}#{env}")
+}
+
 fn entry(account: &str) -> Result<Entry> {
     Entry::new(SERVICE, account).map_err(fail)
 }
@@ -25,7 +29,7 @@ fn fail(e: KeyringError) -> Error {
 
 impl SecretStore for Keychain {
     fn load(&self, collection: &str, env: &str) -> Result<HashMap<String, String>> {
-        let account = format!("{collection}#{env}");
+        let account = account(collection, env);
         // Held across the read so two callers can't both trigger a prompt.
         let mut cache = self.cache.lock().unwrap();
         if let Some(secrets) = cache.get(&account) {
@@ -41,7 +45,7 @@ impl SecretStore for Keychain {
     }
 
     fn save(&self, collection: &str, env: &str, secrets: &HashMap<String, String>) -> Result<()> {
-        let account = format!("{collection}#{env}");
+        let account = account(collection, env);
         let mut cache = self.cache.lock().unwrap();
         if cache.get(&account) == Some(secrets) {
             return Ok(());

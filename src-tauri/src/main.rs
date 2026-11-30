@@ -9,6 +9,7 @@ mod secrets;
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let trust_file = app.path().app_data_dir()?.join("trusted-collections.json");
             app.manage(commands::AppState::new(trust_file));
@@ -23,6 +24,7 @@ fn main() {
             commands::save_request,
             commands::create_request,
             commands::create_folder,
+            commands::move_node,
             commands::delete_node,
             commands::list_environments,
             commands::load_environment,

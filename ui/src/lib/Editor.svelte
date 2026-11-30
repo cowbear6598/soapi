@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { EditorView, basicSetup } from 'codemirror'
-  import { Compartment, EditorState, StateEffect } from '@codemirror/state'
-  import { Decoration, MatchDecorator, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
-  import { VAR_RE, vars } from './vars.svelte'
+  import { Compartment, EditorState } from '@codemirror/state'
+  import { Decoration, MatchDecorator } from '@codemirror/view'
+  import { openUrl } from '@tauri-apps/plugin-opener'
+  import { decorate, refreshVars, varSupport } from './cm'
+  import { vars } from './vars.svelte'
   import { jsonc } from './jsonc'
   import { oneDark } from '@codemirror/theme-one-dark'
 
@@ -12,38 +14,34 @@
     readonly = false,
     lang = 'json',
     highlightVars = false,
-  }: { value?: string; readonly?: boolean; lang?: 'json' | 'text'; highlightVars?: boolean } = $props()
+    links = false,
+  }: { value?: string; readonly?: boolean; lang?: 'json' | 'text'; highlightVars?: boolean; links?: boolean } = $props()
 
   let el: HTMLDivElement
   let view: EditorView | undefined
   const language = new Compartment()
   const langExt = (l: string) => (l === 'json' ? jsonc : [])
 
-  const refreshVars = StateEffect.define<null>()
-  const ok = Decoration.mark({ class: 'cm-var-ok' })
-  const missing = Decoration.mark({ class: 'cm-var-missing' })
-  const matcher = new MatchDecorator({
-    regexp: new RegExp(VAR_RE.source, 'g'),
-    decoration: (m) => (vars.names.has(m[1].trim()) ? ok : missing),
-  })
-  const varPlugin = ViewPlugin.fromClass(
-    class {
-      decorations: DecorationSet
-      constructor(view: EditorView) {
-        this.decorations = matcher.createDeco(view)
-      }
-      update(u: ViewUpdate) {
-        const reset = u.transactions.some((t) => t.effects.some((e) => e.is(refreshVars)))
-        this.decorations = reset ? matcher.createDeco(u.view) : matcher.updateDeco(u, this.decorations)
-      }
-    },
-    { decorations: (p) => p.decorations },
+  const linkPlugin = decorate(
+    new MatchDecorator({
+      regexp: /https?:\/\/[^\s"'<>\\`]+/g,
+      decoration: (m) => Decoration.mark({ class: 'cm-link', attributes: { 'data-url': m[0] } }),
+    }),
   )
+  // A plain click opens the link; a drag that selects text does not.
+  const linkClick = EditorView.domEventHandlers({
+    click(e, view) {
+      const url = (e.target as HTMLElement).closest<HTMLElement>('.cm-link')?.dataset.url
+      if (!url || !view.state.selection.main.empty) return false
+      openUrl(url).catch(() => {})
+      return true
+    },
+  })
 
   const theme = EditorView.theme(
     {
-      '.cm-var-ok, .cm-var-ok *': { color: 'var(--green) !important' },
-      '.cm-var-missing, .cm-var-missing *': { color: 'var(--red) !important' },
+      '.cm-link': { textDecoration: 'underline', textDecorationColor: 'color-mix(in srgb, currentColor 45%, transparent)', cursor: 'pointer' },
+      '.cm-link:hover': { textDecorationColor: 'currentColor' },
       '&': { height: '100%', backgroundColor: 'var(--bg)', fontSize: '12.5px' },
       '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.55' },
       '.cm-gutters': { backgroundColor: 'var(--bg)', border: 'none', color: 'var(--faint)' },
@@ -64,7 +62,8 @@
           theme,
           EditorView.lineWrapping,
           language.of(langExt(lang)),
-          highlightVars ? varPlugin : [],
+          highlightVars ? varSupport : [],
+          links ? [linkPlugin, linkClick] : [],
           EditorState.readOnly.of(readonly),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) value = u.state.doc.toString()
@@ -75,7 +74,6 @@
     return () => view?.destroy()
   })
 
-  // Push outside changes (e.g. loading another request) into the editor.
   $effect(() => {
     const v = value
     if (view && v !== view.state.doc.toString()) {
@@ -84,7 +82,7 @@
   })
 
   $effect(() => {
-    void vars.names
+    void vars.known
     if (highlightVars) view?.dispatch({ effects: refreshVars.of(null) })
   })
 

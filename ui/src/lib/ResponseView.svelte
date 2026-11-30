@@ -47,7 +47,7 @@
       <div class="error mono">{error}</div>
     {:else if response && tab === 'body'}
       {#if response.binary}<div class="note muted">Body is not valid UTF-8; shown lossily.</div>{/if}
-      <Editor value={response.body} readonly lang={response.json ? 'json' : 'text'} />
+      <Editor value={response.body} readonly links lang={response.json ? 'json' : 'text'} />
     {:else if response}
       <table class="headers mono">
         <tbody>

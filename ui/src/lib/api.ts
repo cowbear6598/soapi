@@ -65,13 +65,16 @@ export const api = {
   createCollection: (name: string) => invoke<string>('create_collection', { name }),
   openCollection: (path: string, decision?: 'share' | 'new_id') =>
     invoke<OpenResult>('open_collection', { path, decision }),
-  tree: () => invoke<Node[]>('tree'),
+  /** `folder` defaults to the whole collection. */
+  tree: (folder = '') => invoke<Node[]>('tree', { folder }),
   loadRequest: (path: string) => invoke<Request>('load_request', { path }),
   saveRequest: (path: string, request: Request) => invoke<void>('save_request', { path, request }),
   createRequest: (folder: string, name: string, request?: Request) =>
     invoke<string>('create_request', { folder, name, request }),
   createFolder: (parent: string, name: string) => invoke<string>('create_folder', { parent, name }),
   deleteNode: (path: string) => invoke<void>('delete_node', { path }),
+  moveNode: (from: string, folder: string, anchor: string | null, after: boolean) =>
+    invoke<string>('move_node', { from, folder, anchor, after }),
   listEnvironments: () => invoke<string[]>('list_environments'),
   loadEnvironment: (name: string) => invoke<EnvRow[]>('load_environment', { name }),
   saveEnvironment: (name: string, rows: EnvRow[]) => invoke<void>('save_environment', { name, rows }),

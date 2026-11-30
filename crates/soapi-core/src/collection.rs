@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::{Environment, Error, Request, Result};
 
 const CONFIG_FILE: &str = "soapi.toml";
+/// Per-folder display order, shared through git like everything else.
+const ORDER_FILE: &str = ".order.toml";
 pub(crate) const ENV_DIR: &str = "environments";
 
 /// A collection is a folder on disk. Every `*.toml` file under it (except the
@@ -86,41 +88,70 @@ impl Collection {
     }
 
     pub fn tree(&self) -> Result<Vec<Node>> {
-        self.read_dir(&self.root, true)
+        self.children("")
+    }
+
+    /// The subtree under `folder` (`""` for the whole tree), so the UI can refresh one folder.
+    pub fn children(&self, folder: &str) -> Result<Vec<Node>> {
+        self.read_dir(&self.folder_dir(folder)?, folder.is_empty())
     }
 
     fn read_dir(&self, dir: &Path, top: bool) -> Result<Vec<Node>> {
-        let mut entries: Vec<_> = fs::read_dir(dir)
-            .map_err(|e| io(dir, e))?
-            .filter_map(|e| e.ok())
-            .collect();
-        entries.sort_by_key(|e| e.file_name());
-
-        let mut folders = Vec::new();
-        let mut requests = Vec::new();
-        for entry in entries {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            // Symlinks are skipped: a cloned repo could point one outside the collection.
-            let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_symlink() || name.starts_with('.') || (top && (name == CONFIG_FILE || name == ENV_DIR)) {
-                continue;
-            }
+        let mut nodes = Vec::new();
+        for (name, is_dir) in entries(dir, top)? {
+            let path = dir.join(&name);
             let rel = self.rel(&path);
-            if kind.is_dir() {
+            if is_dir {
                 let children = self.read_dir(&path, false)?;
-                folders.push(Node::Folder { name, path: rel, children });
-            } else if let Some(stem) = name.strip_suffix(".toml") {
+                nodes.push(Node::Folder { name, path: rel, children });
+            } else {
                 // A broken file should not hide the rest of the collection.
                 let method = read(&path)
                     .and_then(|text| parse::<MethodOnly>(&path, &text))
                     .map(|m| m.method.to_uppercase())
                     .unwrap_or_else(|_| "???".into());
-                requests.push(Node::Request { name: stem.to_string(), path: rel, method });
+                let name = name.strip_suffix(".toml").unwrap_or(&name).to_string();
+                nodes.push(Node::Request { name, path: rel, method });
             }
         }
-        folders.extend(requests);
-        Ok(folders)
+        Ok(nodes)
+    }
+
+    /// `anchor` is a sibling's file name in `folder`; without one the node goes last.
+    pub fn move_node(&self, from: &str, folder: &str, anchor: Option<&str>, after: bool) -> Result<String> {
+        let src = self.resolve(from)?;
+        let (old_folder, name) = from.rsplit_once('/').unwrap_or(("", from));
+        if folder == from || folder.starts_with(&format!("{from}/")) {
+            return Err(Error::InvalidPath(folder.to_string()));
+        }
+        let dir = self.folder_dir(folder)?;
+        if !dir.is_dir() {
+            return Err(Error::InvalidPath(folder.to_string()));
+        }
+        let to = join(folder, name);
+        if old_folder != folder {
+            let dest = self.resolve(&to)?;
+            if dest.exists() {
+                return Err(Error::AlreadyExists(to));
+            }
+            fs::rename(&src, &dest).map_err(|e| io(&src, e))?;
+            forget_order(src.parent().unwrap_or(&self.root), name)?;
+        }
+        let mut names: Vec<String> =
+            entries(&dir, folder.is_empty())?.into_iter().map(|(n, _)| n).filter(|n| n != name).collect();
+        let at = anchor.and_then(|a| names.iter().position(|n| n == a)).map_or(names.len(), |i| i + after as usize);
+        names.insert(at, name.to_string());
+        write_order(&dir, names)?;
+        Ok(to)
+    }
+
+    pub(crate) fn set_order(&self, folder: &str, names: Vec<String>) -> Result<()> {
+        write_order(&self.folder_dir(folder)?, names)
+    }
+
+    /// `""` is the collection root, which `resolve` rejects.
+    fn folder_dir(&self, folder: &str) -> Result<PathBuf> {
+        if folder.is_empty() { Ok(self.root.clone()) } else { self.resolve(folder) }
     }
 
     pub fn load_request(&self, rel: &str) -> Result<Request> {
@@ -158,7 +189,9 @@ impl Collection {
     pub fn delete(&self, rel: &str) -> Result<()> {
         let path = self.resolve(rel)?;
         let result = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
-        result.map_err(|e| io(&path, e))
+        result.map_err(|e| io(&path, e))?;
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        forget_order(path.parent().unwrap_or(&self.root), name)
     }
 
     pub fn environments(&self) -> Result<Vec<String>> {
@@ -227,20 +260,79 @@ impl Collection {
     }
 }
 
-/// Read `id` from the config file, adding one if it is missing. The id is
-/// prepended rather than re-serialising, so user comments and keys survive.
+#[derive(Default, Serialize, Deserialize)]
+struct Order {
+    items: Vec<String>,
+}
+
+/// Children of `dir` that belong in the tree, as `(file name, is folder)` in
+/// display order: as listed in the folder's order file, then folders before
+/// requests, alphabetically.
+fn entries(dir: &Path, top: bool) -> Result<Vec<(String, bool)>> {
+    let mut list: Vec<(String, bool)> = fs::read_dir(dir)
+        .map_err(|e| io(dir, e))?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let kind = e.file_type().ok()?;
+            // Symlinks are skipped: a cloned repo could point one outside the collection.
+            if kind.is_symlink() || name.starts_with('.') || (top && (name == CONFIG_FILE || name == ENV_DIR)) {
+                return None;
+            }
+            let is_dir = kind.is_dir();
+            (is_dir || name.ends_with(".toml")).then_some((name, is_dir))
+        })
+        .collect();
+    let order = read_order(dir);
+    let pos = |name: &str| order.iter().position(|o| o == name).unwrap_or(usize::MAX);
+    list.sort_by(|a, b| pos(&a.0).cmp(&pos(&b.0)).then(b.1.cmp(&a.1)).then_with(|| a.0.cmp(&b.0)));
+    Ok(list)
+}
+
+fn read_order(dir: &Path) -> Vec<String> {
+    let path = dir.join(ORDER_FILE);
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Vec::new();
+    }
+    read(&path).and_then(|text| parse::<Order>(&path, &text)).map(|o| o.items).unwrap_or_default()
+}
+
+fn write_order(dir: &Path, items: Vec<String>) -> Result<()> {
+    let path = dir.join(ORDER_FILE);
+    write(&path, &to_toml(&path, &Order { items })?)
+}
+
+/// Drop a name that left `dir`, so a new item reusing it lands last, not in its old spot.
+fn forget_order(dir: &Path, name: &str) -> Result<()> {
+    let mut order = read_order(dir);
+    let before = order.len();
+    order.retain(|n| n != name);
+    if order.len() == before { Ok(()) } else { write_order(dir, order) }
+}
+
 /// The id in `root`'s config, without creating anything.
 pub(crate) fn read_id(root: &Path) -> Option<String> {
     let text = fs::read_to_string(root.join(CONFIG_FILE)).ok()?;
     let table: toml::Table = toml::from_str(&text).ok()?;
-    table.get("id")?.as_str().filter(|s| !s.is_empty()).map(String::from)
+    table.get("id")?.as_str().filter(|s| is_canonical_uuid(s)).map(String::from)
 }
 
+/// Ids key keychain entries as `{id}#{env}`, so they must be exactly a
+/// lowercase hyphenated UUID: nothing that could make two accounts collide.
+fn is_canonical_uuid(s: &str) -> bool {
+    uuid::Uuid::parse_str(s).is_ok_and(|u| u.to_string() == s)
+}
+
+/// Read `id` from the config file, adding one if it is missing. The id is
+/// prepended rather than re-serialising, so user comments and keys survive.
 fn ensure_id(config: &Path) -> Result<String> {
     let text = if config.exists() { read(config)? } else { "# soapi collection\n".to_string() };
     let table: toml::Table = parse(config, &text)?;
-    if let Some(id) = table.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-        return Ok(id.to_string());
+    if let Some(id) = table.get("id") {
+        return match id.as_str() {
+            Some(id) if is_canonical_uuid(id) => Ok(id.to_string()),
+            _ => Err(Error::Toml { path: config.to_path_buf(), message: "`id` must be a lowercase UUID".into() }),
+        };
     }
     let id = uuid::Uuid::new_v4().to_string();
     write(config, &format!("# Identifies this collection; keep it when moving or cloning.\nid = \"{id}\"\n{text}"))?;
@@ -329,6 +421,22 @@ mod tests {
             }
             other => panic!("folders should sort first: {other:?}"),
         }
+
+        // Drag and drop: into a folder ahead of a sibling, then reorder the top level.
+        assert_eq!(c.move_node("health.toml", "users", Some("create user.toml"), false).unwrap(), "users/health.toml");
+        c.create_folder("", "admin").unwrap();
+        c.move_node("admin", "", Some("users"), true).unwrap();
+        let names = |nodes: &[Node]| {
+            nodes.iter().map(|n| match n { Node::Folder { name, .. } | Node::Request { name, .. } => name.clone() }).collect::<Vec<_>>()
+        };
+        let tree = c.tree().unwrap();
+        assert_eq!(names(&tree), ["users", "admin"], "custom order beats alphabetical");
+        match &tree[0] {
+            Node::Folder { children, .. } => assert_eq!(names(children), ["health", "create user"]),
+            other => panic!("{other:?}"),
+        }
+        c.create_folder("users", "sub").unwrap();
+        assert!(c.move_node("users", "users/sub", None, false).is_err(), "a folder can't go inside itself");
     }
 
     #[test]
@@ -345,5 +453,9 @@ mod tests {
         let moved = b.path().join("moved");
         std::fs::rename(a.path(), &moved).unwrap();
         assert_eq!(Collection::open(&moved).unwrap().id(), id);
+
+        // Anything but a canonical UUID could forge another collection's keychain account (`{id}#{env}`).
+        std::fs::write(moved.join(CONFIG_FILE), format!("id = \"{id}#prod\"\n")).unwrap();
+        assert!(Collection::open(&moved).is_err());
     }
 }

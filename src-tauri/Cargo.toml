@@ -10,6 +10,7 @@ serde_json = "1.0.154"
 soapi-core = { version = "0.1.0", path = "../crates/soapi-core" }
 tauri = { version = "~2.12", features = [] }
 tauri-plugin-dialog = "2.8"
+tauri-plugin-opener = "2"
 
 [build-dependencies]
 tauri-build = { version = "2.7", features = [] }

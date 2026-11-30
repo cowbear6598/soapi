@@ -12,12 +12,14 @@
   import Modal from './lib/Modal.svelte'
   import Popover from './lib/Popover.svelte'
   import Prompt from './lib/Prompt.svelte'
+  import Resizer from './lib/Resizer.svelte'
   import ResponseView from './lib/ResponseView.svelte'
   import Select from './lib/Select.svelte'
   import Tree from './lib/Tree.svelte'
   import VarInput from './lib/VarInput.svelte'
   import { vars } from './lib/vars.svelte'
-  import { insertNode, removeNode, setMethod } from './lib/tree'
+  import { baseName, isWithin, removeNode, setChildren, setMethod } from './lib/tree'
+  import { drag, endDrag } from './lib/drag.svelte'
 
   const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
   type Tab = 'params' | 'headers' | 'body' | 'auth'
@@ -32,6 +34,23 @@
   let envs = $state<string[]>([])
   let env = $state('')
   const collapsed = new SvelteSet<string>()
+
+  const stored = (key: string) => Number(localStorage.getItem(key)) || null
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
+  let sidebarWidth = $state(stored('sidebarWidth') ?? 260)
+  /** Pixel height of the request pane; null keeps the default share of the window. */
+  let requestHeight = $state<number | null>(stored('requestHeight'))
+  let mainEl: HTMLElement
+  let requestEl: HTMLElement
+
+  const resizeSidebar = (x: number) => (sidebarWidth = clamp(Math.round(x), 200, Math.min(640, window.innerWidth - 400)))
+  // Same bounds as the CSS min-height / max-height on .request.
+  const resizeRequest = (y: number) =>
+    (requestHeight = clamp(Math.round(y - requestEl.getBoundingClientRect().top), 120, mainEl.clientHeight - 200))
+  const persistSizes = () => {
+    localStorage.setItem('sidebarWidth', String(sidebarWidth))
+    if (requestHeight) localStorage.setItem('requestHeight', String(requestHeight))
+  }
 
   /** Path of the open request file; null means an unsaved scratch request. */
   let current = $state<string | null>(null)
@@ -52,7 +71,7 @@
   let prompt = $state<{ title: string; placeholder?: string; resolve: (v: string | null) => void } | null>(null)
 
   const rootName = $derived(root?.split(/[\\/]/).filter(Boolean).pop() ?? '')
-  const currentName = $derived(current?.split('/').pop()?.replace(/\.toml$/, '') ?? 'Untitled')
+  const currentName = $derived(current ? baseName(current).replace(/\.toml$/, '') : 'Untitled')
   const badges = $derived<Record<Tab, string | number>>({
     params: filledRows(draft.query) || '',
     headers: filledRows(draft.headers) || '',
@@ -182,7 +201,7 @@
         const name = await ask('Save request as', 'e.g. list users')
         if (!name) return
         current = await api.createRequest('', name, req)
-        insertNode(nodes, current, method)
+        await reloadFolder('')
       }
       saved = req
     })
@@ -212,7 +231,7 @@
     await run(async () => {
       const path = await api.createRequest(folder, name)
       collapsed.delete(folder)
-      insertNode(nodes, path, 'GET')
+      await reloadFolder(folder)
       await select(path)
     })
   }
@@ -221,9 +240,42 @@
     const name = await ask('New folder', 'e.g. users')
     if (!name) return
     await run(async () => {
-      insertNode(nodes, await api.createFolder(parent, name))
+      await api.createFolder(parent, name)
+      await reloadFolder(parent)
       collapsed.delete(parent)
     })
+  }
+
+  // New and moved items land wherever the folder's order file puts them, so re-list that folder.
+  const reloadFolder = async (folder: string) => setChildren(nodes, folder, await api.tree(folder))
+
+  async function move(from: string, folder: string, anchor: string | null, after: boolean) {
+    await run(async () => {
+      const to = await api.moveNode(from, folder, anchor, after)
+      const rebase = (p: string) => (isWithin(p, from) ? to + p.slice(from.length) : p)
+      if (current) current = rebase(current)
+      const moved = [...collapsed].filter((p) => isWithin(p, from))
+      for (const p of moved) collapsed.delete(p)
+      for (const p of moved) collapsed.add(rebase(p))
+      if (folder) collapsed.delete(folder)
+      const children = await api.tree(folder)
+      removeNode(nodes, from)
+      setChildren(nodes, folder, children)
+    })
+  }
+
+  function treeDragover(e: DragEvent) {
+    if (!drag.path) return
+    e.preventDefault()
+    drag.target = null
+  }
+
+  /** Dropped on empty space below the tree: last at the top level. */
+  function treeDrop(e: DragEvent) {
+    e.preventDefault()
+    const from = drag.path
+    endDrag()
+    if (from) move(from, '', null, false)
   }
 
   async function remove(node: Node) {
@@ -231,7 +283,7 @@
     if (!(await confirmWarn(`Delete ${what}? This cannot be undone.`))) return
     await run(async () => {
       await api.deleteNode(node.path)
-      if (current === node.path || current?.startsWith(node.path + '/')) loadDraft(null)
+      if (current && isWithin(current, node.path)) loadDraft(null)
       removeNode(nodes, node.path)
     })
   }
@@ -262,7 +314,8 @@
   async function loadVarNames() {
     const seq = ++varsSeq
     const rows = env ? await api.loadEnvironment(env).catch(() => []) : []
-    if (seq === varsSeq) vars.names = new Set(rows.filter((r) => !r.secret || r.stored).map((r) => r.name))
+    if (seq === varsSeq)
+      vars.known = new Map(rows.filter((r) => r.name && (!r.secret || r.stored)).map((r) => [r.name, r.secret ? '••••••' : r.value]))
   }
 
   $effect(() => {
@@ -286,8 +339,9 @@
 
 <svelte:window onkeydown={keydown} />
 
-<div class="app">
+<div class="app" style:grid-template-columns="{sidebarWidth}px 1fr">
   <aside class="sidebar">
+    <Resizer axis="x" ondrag={resizeSidebar} onend={persistSizes} />
     <div class="collection">
       <Popover bind:open={menuOpen} grow>
         {#snippet trigger()}
@@ -319,9 +373,9 @@
       </div>
     {/if}
 
-    <nav class="tree">
+    <nav class="tree" ondragover={treeDragover} ondrop={treeDrop}>
       {#if root}
-        <Tree {nodes} selected={current} {collapsed} onselect={select} onnewrequest={newRequest} onnewfolder={newFolder} ondelete={remove} />
+        <Tree {nodes} selected={current} {collapsed} onselect={select} onnewrequest={newRequest} onnewfolder={newFolder} ondelete={remove} onmove={move} />
       {:else}
         <div class="start">
           <button class="primary" onclick={createCollection}>Create collection</button>
@@ -339,7 +393,7 @@
     {/if}
   </aside>
 
-  <main>
+  <main bind:this={mainEl}>
     <header class="title">
       <span class="name" class:dirty>{currentName}{dirty ? ' *' : ''}</span>
       {#if !current}<span class="badge muted">scratch</span>{/if}
@@ -350,14 +404,15 @@
         <Select bind:value={draft.method} options={METHODS} optionClass={(m) => `mono strong m-${m}`} grow />
       </div>
       <div class="url">
-        <VarInput class="mono" bind:value={draft.url} onkeydown={(e) => e.key === 'Enter' && send()} />
+        <VarInput class="mono" bind:value={draft.url} onenter={send} />
       </div>
       <button class="primary" onclick={send} disabled={!draft.url.trim() || sending} title="⌘↵">
         {sending ? 'Sending…' : 'Send'}
       </button>
     </div>
 
-    <section class="request">
+    <section class="request" bind:this={requestEl} style:height={requestHeight ? `${requestHeight}px` : null}>
+      <Resizer axis="y" ondrag={resizeRequest} onend={persistSizes} />
       <div class="tabs">
         {#each TABS as [id, label] (id)}
           <button class:active={tab === id} onclick={() => (tab = id)}>
@@ -410,6 +465,7 @@
     initial={env}
     {ask}
     onchanged={refresh}
+    onsaved={loadVarNames}
     onclose={() => (showEnv = false)}
     onerror={notify}
   />
@@ -454,7 +510,7 @@
 <style>
   .app { display: grid; grid-template-columns: 260px 1fr; height: 100%; }
 
-  .sidebar { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+  .sidebar { position: relative; background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .collection { display: flex; align-items: center; padding: 10px 8px 6px; gap: 2px; position: relative; }
   .collection .name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; text-align: left; font-weight: 600; color: var(--text); }
   .collection .label { overflow: hidden; text-overflow: ellipsis; }
@@ -480,7 +536,7 @@
   .url { flex: 1; display: flex; min-width: 0; }
   .urlbar .primary { padding: 5px 20px; }
 
-  .request { height: 42%; min-height: 160px; display: flex; flex-direction: column; border-bottom: 1px solid var(--border); }
+  .request { position: relative; height: 42%; min-height: 120px; max-height: calc(100% - 200px); flex-shrink: 0; display: flex; flex-direction: column; border-bottom: 1px solid var(--border); }
   .pane { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
   .choices { display: flex; gap: 16px; padding: 10px 12px 4px; color: var(--muted); }
   .choices label { display: flex; align-items: center; gap: 5px; cursor: pointer; }

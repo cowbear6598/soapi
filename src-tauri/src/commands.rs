@@ -130,8 +130,8 @@ pub fn open_collection(state: State<'_, AppState>, path: String, decision: Optio
 }
 
 #[tauri::command(async)]
-pub fn tree(state: State<'_, AppState>) -> Res<Vec<Node>> {
-    Ok(state.collection()?.tree()?)
+pub fn tree(state: State<'_, AppState>, folder: String) -> Res<Vec<Node>> {
+    Ok(state.collection()?.children(&folder)?)
 }
 
 #[tauri::command(async)]
@@ -152,6 +152,11 @@ pub fn create_request(state: State<'_, AppState>, folder: String, name: String, 
 #[tauri::command(async)]
 pub fn create_folder(state: State<'_, AppState>, parent: String, name: String) -> Res<String> {
     Ok(state.collection()?.create_folder(&parent, &name)?)
+}
+
+#[tauri::command(async)]
+pub fn move_node(state: State<'_, AppState>, from: String, folder: String, anchor: Option<String>, after: bool) -> Res<String> {
+    Ok(state.collection()?.move_node(&from, &folder, anchor.as_deref(), after)?)
 }
 
 #[tauri::command(async)]

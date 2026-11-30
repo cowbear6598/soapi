@@ -11,10 +11,11 @@
     initial: string
     ask: (title: string, placeholder?: string) => Promise<string | null>
     onchanged: () => Promise<void>
+    onsaved: () => Promise<void>
     onclose: () => void
     onerror: (msg: string) => void
   }
-  let { envs, initial, ask, onchanged, onclose, onerror }: Props = $props()
+  let { envs, initial, ask, onchanged, onsaved, onclose, onerror }: Props = $props()
 
   let current = $state('')
   let rows = $state<EnvRow[]>([])
@@ -48,7 +49,7 @@
   const save = () =>
     run(async () => {
       await api.saveEnvironment(current, rows)
-      await load(current)
+      await Promise.all([onsaved(), load(current)])
     })
 
   async function create() {

@@ -90,12 +90,14 @@ impl Collection {
     }
 
     fn import_items(&self, dir: &str, items: &[Value], inherited: Option<&Value>, report: &mut ImportReport) -> Result<()> {
+        let mut order = Vec::new();
         for item in items {
             let name = safe_name(str_at(item, "name"));
             let auth = non_null(item.get("auth")).or(inherited);
             if let Some(children) = item.get("item").and_then(Value::as_array) {
                 let folder = self.unique_name(|n| join(dir, n), &name)?;
                 let path = self.create_folder(dir, &folder)?;
+                order.push(folder);
                 if has_scripts(item) {
                     report.warnings.push(format!("{path}: folder scripts were skipped"));
                 }
@@ -109,11 +111,13 @@ impl Collection {
                 }
                 let req = convert_request(r, auth, &mut warnings);
                 self.save_request(&format!("{label}.toml"), &req)?;
+                order.push(format!("{file}.toml"));
                 report.requests += 1;
                 report.warnings.extend(warnings.into_iter().map(|w| format!("{label}: {w}")));
             }
         }
-        Ok(())
+        // Keep Postman's order rather than sorting alphabetically.
+        self.set_order(dir, order)
     }
 
     fn import_env(&self, name: &str, vars: &[EnvVar], store: &dyn SecretStore, report: &mut ImportReport) -> Result<()> {

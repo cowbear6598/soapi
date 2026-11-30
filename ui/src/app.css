@@ -94,4 +94,11 @@ button.danger:hover:not(:disabled) { color: var(--red); }
 .menu button.selected { background: color-mix(in srgb, currentColor 16%, transparent); box-shadow: inset 2px 0 0 currentColor; }
 .menu button.selected:hover, .menu button.selected.active { background: color-mix(in srgb, currentColor 24%, transparent); }
 .menu hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; width: 100%; }
+/* Variable suggestions; !important beats the one-dark theme. */
+.cm-tooltip-autocomplete ul li[aria-selected] {
+  background: color-mix(in srgb, var(--accent) 22%, transparent) !important;
+  box-shadow: inset 2px 0 0 var(--accent); color: var(--text) !important;
+}
+.cm-tooltip-autocomplete li[aria-selected] .cm-completionDetail { color: var(--text) !important; }
+.cm-tooltip-autocomplete .cm-completionDetail { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 .strong { font-weight: 700; }

@@ -1,19 +1,19 @@
-/** Variables that `{{name}}` can resolve to right now (selected env, secrets that have a value). */
-export const vars = $state({ names: new Set<string>() })
+/** name → value shown in suggestions. */
+export const vars = $state({ known: new Map<string, string>() })
 
 // Same rule as interpolate.rs: `{{`, then up to the first `}}`, name trimmed.
 export const VAR_RE = /\{\{(.*?)\}\}/g
 
-export type Segment = { text: string; known?: boolean }
+export const OPEN_VAR_RE = /\{\{([^{}]*)$/
 
-export function segments(value: string, names: Set<string>): Segment[] {
-  const out: Segment[] = []
-  let last = 0
-  for (const m of value.matchAll(VAR_RE)) {
-    if (m.index > last) out.push({ text: value.slice(last, m.index) })
-    out.push({ text: m[0], known: names.has(m[1].trim()) })
-    last = m.index + m[0].length
-  }
-  if (last < value.length) out.push({ text: value.slice(last) })
-  return out
+/** Known names containing `typed`, prefix matches first. */
+export function suggest(typed: string): [string, string][] {
+  const q = typed.trim().toLowerCase()
+  const rank = (n: string) => (n.toLowerCase().startsWith(q) ? 0 : 1)
+  return [...vars.known]
+    .filter(([n]) => n.toLowerCase().includes(q))
+    .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
 }
+
+/** Text that finishes `{{name`, given what follows the caret. */
+export const completeVar = (name: string, after: string) => name + (after.startsWith('}}') ? '' : '}}')
