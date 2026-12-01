@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import { EditorView, basicSetup } from 'codemirror'
-  import { Compartment, EditorState } from '@codemirror/state'
+  import { Compartment, EditorState, Transaction } from '@codemirror/state'
   import { Decoration, MatchDecorator } from '@codemirror/view'
   import { openUrl } from '@tauri-apps/plugin-opener'
   import { decorate, refreshVars, varSupport } from './cm'
@@ -66,7 +66,10 @@
           links ? [linkPlugin, linkClick] : [],
           EditorState.readOnly.of(readonly),
           EditorView.updateListener.of((u) => {
-            if (u.docChanged) value = u.state.doc.toString()
+            // A read-only editor only changes when `value` does, so there is nothing to send back.
+            if (!u.docChanged || readonly) return
+            shown = u.state.doc.toString()
+            value = shown
           }),
         ],
       }),
@@ -74,10 +77,16 @@
     return () => view?.destroy()
   })
 
+  /** The text last put into or read out of the editor, so a change of `value`
+   *  can be spotted without rebuilding the whole document as a string. */
+  let shown = untrack(() => value)
+
   $effect(() => {
-    const v = value
-    if (view && v !== view.state.doc.toString()) {
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: v } })
+    if (view && value !== shown) {
+      shown = value
+      // A read-only view can't undo, so old documents (whole responses) are kept out of its undo history.
+      const annotations = readonly ? Transaction.addToHistory.of(false) : undefined
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value }, annotations })
     }
   })
 

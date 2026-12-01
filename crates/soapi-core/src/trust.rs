@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::collection::{io, read, read_id, write};
+use crate::collection::read_id;
+use crate::files::{io, read, write};
 use crate::{Collection, Error, Result};
 
 #[derive(Debug, PartialEq)]

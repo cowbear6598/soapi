@@ -76,29 +76,29 @@ fn strip_json_comments(src: &str) -> String {
 /// Substitute variables everywhere. Fails with every missing name at once.
 pub fn prepare(req: &Request, vars: &HashMap<String, String>) -> Result<Prepared> {
     let mut missing = Vec::new();
-    let mut s = |v: &str| interpolate(v, vars, &mut missing);
-    let mut pairs = |m: &IndexMap<String, String>| -> Vec<(String, String)> {
-        m.iter().filter(|(k, _)| !k.trim().is_empty()).map(|(k, v)| (s(k), s(v))).collect()
+    let mut fill = |text: &str| interpolate(text, vars, &mut missing);
+    let mut fill_pairs = |map: &IndexMap<String, String>| -> Vec<(String, String)> {
+        map.iter().filter(|(k, _)| !k.trim().is_empty()).map(|(k, v)| (fill(k), fill(v))).collect()
     };
-    let query = pairs(&req.query);
-    let headers = pairs(&req.headers);
+    let query = fill_pairs(&req.query);
+    let headers = fill_pairs(&req.headers);
 
     let prepared = Prepared {
         method: req.method.trim().to_uppercase(),
-        url: s(req.url.trim()),
+        url: fill(req.url.trim()),
         query,
         headers,
-        auth: req.auth.as_ref().map(|a| match a {
-            Auth::Bearer { token } => Auth::Bearer { token: s(token) },
+        auth: req.auth.as_ref().map(|auth| match auth {
+            Auth::Bearer { token } => Auth::Bearer { token: fill(token) },
             Auth::Basic { username, password } => {
-                Auth::Basic { username: s(username), password: s(password) }
+                Auth::Basic { username: fill(username), password: fill(password) }
             }
         }),
-        body: req.body.as_ref().map(|b| match b {
-            Body::Json { content } => Body::Json { content: s(&strip_json_comments(content)) },
-            Body::Text { content } => Body::Text { content: s(content) },
+        body: req.body.as_ref().map(|body| match body {
+            Body::Json { content } => Body::Json { content: fill(&strip_json_comments(content)) },
+            Body::Text { content } => Body::Text { content: fill(content) },
             Body::Form { fields } => Body::Form {
-                fields: fields.iter().map(|(k, v)| (s(k), s(v))).collect(),
+                fields: fields.iter().map(|(k, v)| (fill(k), fill(v))).collect(),
             },
         }),
     };
@@ -109,6 +109,8 @@ pub fn prepare(req: &Request, vars: &HashMap<String, String>) -> Result<Prepared
     }
 }
 
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// A client with sane defaults. Build once and reuse: it pools connections.
 ///
 /// It keeps an in-memory cookie jar, so a `Set-Cookie` from a login request is
@@ -118,12 +120,19 @@ pub fn default_client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(concat!("soapi/", env!("CARGO_PKG_VERSION")))
         .cookie_store(true)
-        .timeout(Duration::from_secs(60))
+        .timeout(REQUEST_TIMEOUT)
         .build()
         .expect("TLS backend should initialise")
 }
 
 pub async fn send(client: &reqwest::Client, p: &Prepared) -> Result<Response> {
+    let builder = build_request(client, p)?;
+    let start = Instant::now();
+    let resp = builder.send().await.map_err(describe)?;
+    read_response(resp, start).await
+}
+
+fn build_request(client: &reqwest::Client, p: &Prepared) -> Result<reqwest::RequestBuilder> {
     let method = reqwest::Method::from_bytes(p.method.as_bytes())
         .map_err(|_| Error::InvalidMethod(p.method.clone()))?;
     let url = reqwest::Url::parse(&p.url).map_err(|e| Error::InvalidUrl(format!("{}: {e}", p.url)))?;
@@ -161,9 +170,11 @@ pub async fn send(client: &reqwest::Client, p: &Prepared) -> Result<Response> {
     } else if let Some(Body::Form { fields }) = &p.body {
         builder = builder.form(fields);
     }
+    Ok(builder)
+}
 
-    let start = Instant::now();
-    let resp = builder.send().await.map_err(describe)?;
+/// `start` is when the request was sent, for `elapsed_ms`.
+async fn read_response(resp: reqwest::Response, start: Instant) -> Result<Response> {
     let status = resp.status();
     let headers: Vec<(String, String)> = resp
         .headers()
@@ -173,15 +184,20 @@ pub async fn send(client: &reqwest::Client, p: &Prepared) -> Result<Response> {
     let bytes = resp.bytes().await.map_err(describe)?;
     let elapsed_ms = start.elapsed().as_millis() as u64;
 
-    let decoded = String::from_utf8_lossy(&bytes);
-    let binary = matches!(decoded, std::borrow::Cow::Owned(_));
+    let size = bytes.len();
+    // Turning the bytes into text reuses their memory instead of copying them.
+    // Text that isn't valid UTF-8 is repaired with � and flagged as binary.
+    let (decoded, binary) = match String::from_utf8(Vec::from(bytes)) {
+        Ok(text) => (text, false),
+        Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
+    };
     let is_json_type = headers
         .iter()
         .any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.contains("json"));
     let looks_json = is_json_type || decoded.trim_start().starts_with(['{', '[']);
     let pretty = if looks_json && !binary { pretty_json(&decoded) } else { None };
     let json = pretty.is_some();
-    let body = pretty.unwrap_or_else(|| decoded.into_owned());
+    let body = pretty.unwrap_or(decoded);
     Ok(Response {
         status: status.as_u16(),
         status_text: status.canonical_reason().unwrap_or("").to_string(),
@@ -189,7 +205,7 @@ pub async fn send(client: &reqwest::Client, p: &Prepared) -> Result<Response> {
         body,
         json,
         binary,
-        size: bytes.len(),
+        size,
         elapsed_ms,
     })
 }

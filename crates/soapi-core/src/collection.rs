@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::files::{io, parse, read, to_toml, write};
 use crate::{Environment, Error, Request, Result};
 
 const CONFIG_FILE: &str = "soapi.toml";
@@ -121,6 +123,7 @@ impl Collection {
     pub fn move_node(&self, from: &str, folder: &str, anchor: Option<&str>, after: bool) -> Result<String> {
         let src = self.resolve(from)?;
         let (old_folder, name) = split_parent(from);
+        // A folder can't move into itself or anything inside it.
         if folder == from || folder.starts_with(&format!("{from}/")) {
             return Err(Error::InvalidPath(folder.to_string()));
         }
@@ -139,8 +142,13 @@ impl Collection {
         }
         let mut names: Vec<String> =
             entries(&dir, folder.is_empty())?.into_iter().map(|(n, _)| n).filter(|n| n != name).collect();
-        let at = anchor.and_then(|a| names.iter().position(|n| n == a)).map_or(names.len(), |i| i + after as usize);
-        names.insert(at, name.to_string());
+        let anchor_index = anchor.and_then(|a| names.iter().position(|n| n == a));
+        let insert_at = match anchor_index {
+            Some(i) if after => i + 1,
+            Some(i) => i,
+            None => names.len(),
+        };
+        names.insert(insert_at, name.to_string());
         write_order(&dir, names)?;
         Ok(to)
     }
@@ -163,8 +171,10 @@ impl Collection {
         }
         fs::rename(&src, &dest).map_err(|e| io(&src, e))?;
         // Pin the current display order so the new name doesn't re-sort.
-        for n in names.iter_mut().filter(|n| *n == old) {
-            *n = new.clone();
+        for n in &mut names {
+            if *n == old {
+                *n = new.clone();
+            }
         }
         write_order(&dir, names)?;
         Ok(to)
@@ -175,7 +185,7 @@ impl Collection {
     }
 
     /// `""` is the collection root, which `resolve` rejects.
-    fn folder_dir(&self, folder: &str) -> Result<PathBuf> {
+    pub(crate) fn folder_dir(&self, folder: &str) -> Result<PathBuf> {
         if folder.is_empty() { Ok(self.root.clone()) } else { self.resolve(folder) }
     }
 
@@ -292,7 +302,7 @@ struct Order {
 /// Children of `dir` that belong in the tree, as `(file name, is folder)` in
 /// display order: as listed in the folder's order file, then folders before
 /// requests, alphabetically.
-fn entries(dir: &Path, top: bool) -> Result<Vec<(String, bool)>> {
+pub(crate) fn entries(dir: &Path, top: bool) -> Result<Vec<(String, bool)>> {
     let mut list: Vec<(String, bool)> = fs::read_dir(dir)
         .map_err(|e| io(dir, e))?
         .filter_map(|e| e.ok())
@@ -307,9 +317,13 @@ fn entries(dir: &Path, top: bool) -> Result<Vec<(String, bool)>> {
             (is_dir || name.ends_with(".toml")).then_some((name, is_dir))
         })
         .collect();
-    let order = read_order(dir);
-    let pos = |name: &str| order.iter().position(|o| o == name).unwrap_or(usize::MAX);
-    list.sort_by(|a, b| pos(&a.0).cmp(&pos(&b.0)).then(b.1.cmp(&a.1)).then_with(|| a.0.cmp(&b.0)));
+    // Name → place in the order file. The first listing wins if a name repeats.
+    let mut place: HashMap<String, usize> = HashMap::new();
+    for (i, name) in read_order(dir).into_iter().enumerate() {
+        place.entry(name).or_insert(i);
+    }
+    let place_of = |name: &str| place.get(name).copied().unwrap_or(usize::MAX);
+    list.sort_by(|a, b| place_of(&a.0).cmp(&place_of(&b.0)).then(b.1.cmp(&a.1)).then_with(|| a.0.cmp(&b.0)));
     Ok(list)
 }
 
@@ -378,37 +392,6 @@ fn split_parent(rel: &str) -> (&str, &str) {
 
 pub(crate) fn join(parent: &str, child: &str) -> String {
     if parent.is_empty() { child.to_string() } else { format!("{parent}/{child}") }
-}
-
-pub(crate) fn io(path: &Path, source: std::io::Error) -> Error {
-    Error::Io { path: path.to_path_buf(), source }
-}
-
-pub(crate) fn read(path: &Path) -> Result<String> {
-    fs::read_to_string(path).map_err(|e| io(path, e))
-}
-
-/// Write via a temp file + rename so a crash never leaves a half-written file.
-pub(crate) fn write(path: &Path, content: &str) -> Result<()> {
-    use std::io::Write;
-    let tmp = path.with_extension("toml.tmp");
-    // A cloned collection could ship the temp name as a symlink pointing
-    // elsewhere: remove whatever is there (a link, not its target), then
-    // create_new refuses to follow or reuse anything that reappears.
-    let _ = fs::remove_file(&tmp);
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| io(&tmp, e))?;
-    file.write_all(content.as_bytes()).map_err(|e| io(&tmp, e))?;
-    drop(file);
-    fs::rename(&tmp, path).map_err(|e| io(path, e))
-}
-
-fn parse<T: serde::de::DeserializeOwned>(path: &Path, text: &str) -> Result<T> {
-    toml::from_str(text).map_err(|e| Error::Toml { path: path.to_path_buf(), message: e.to_string() })
-}
-
-fn to_toml<T: Serialize>(path: &Path, value: &T) -> Result<String> {
-    toml::to_string_pretty(value)
-        .map_err(|e| Error::Toml { path: path.to_path_buf(), message: e.to_string() })
 }
 
 #[cfg(test)]

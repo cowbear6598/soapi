@@ -6,15 +6,14 @@
   import { check } from '@tauri-apps/plugin-updater'
   import { api, type CollectionInfo, type ImportReport, type Node, type Request, type Response } from './lib/api'
   import { attempt, choose, confirmWarn, pickJsonFiles } from './lib/dialog'
-  import { emptyDraft, filledRows, toDraft, toRequest, type AuthType, type BodyType, type Draft } from './lib/draft'
-  import Editor from './lib/Editor.svelte'
+  import { emptyDraft, toDraft, toRequest, type Draft } from './lib/draft'
   import EnvEditor from './lib/EnvEditor.svelte'
   import ContextMenu from './lib/ContextMenu.svelte'
   import Icon from './lib/Icon.svelte'
-  import KeyValue from './lib/KeyValue.svelte'
-  import Modal from './lib/Modal.svelte'
+  import ImportReportDialog from './lib/ImportReportDialog.svelte'
   import Popover from './lib/Popover.svelte'
   import Prompt from './lib/Prompt.svelte'
+  import RequestTabs from './lib/RequestTabs.svelte'
   import RenameInput from './lib/RenameInput.svelte'
   import Resizer from './lib/Resizer.svelte'
   import ResponseView from './lib/ResponseView.svelte'
@@ -22,14 +21,10 @@
   import Tree, { type TreeOps } from './lib/Tree.svelte'
   import VarInput from './lib/VarInput.svelte'
   import { vars } from './lib/vars.svelte'
-  import { baseName, isWithin, removeNode, renameNode, setChildren, setMethod } from './lib/tree'
+  import { displayName, isWithin, removeNode, renameNode, setChildren, setMethod } from './lib/tree'
   import { drag, endDrag } from './lib/drag.svelte'
 
   const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
-  type Tab = 'params' | 'headers' | 'body' | 'auth'
-  const TABS: [Tab, string][] = [['params', 'Params'], ['headers', 'Headers'], ['body', 'Body'], ['auth', 'Auth']]
-  const BODY_TYPES: [BodyType, string][] = [['none', 'none'], ['json', 'json'], ['text', 'text'], ['form', 'form-urlencoded']]
-  const AUTH_TYPES: [AuthType, string][] = [['none', 'none'], ['bearer', 'Bearer token'], ['basic', 'Basic']]
 
   let root = $state<string | null>(null)
   let collections = $state<CollectionInfo[]>([])
@@ -39,18 +34,27 @@
   let env = $state('')
   const collapsed = new SvelteSet<string>()
 
-  const stored = (key: string) => Number(localStorage.getItem(key)) || null
-  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
-  let sidebarWidth = $state(stored('sidebarWidth') ?? 260)
+  // Pane size limits in pixels.
+  const SIDEBAR_DEFAULT = 260
+  const SIDEBAR_MIN = 200
+  const SIDEBAR_MAX = 640
+  const MAIN_MIN_WIDTH = 400
+  // Same as the CSS min-height / max-height on .request.
+  const REQUEST_MIN = 120
+  const RESPONSE_MIN = 200
+
+  const savedNumber = (key: string) => Number(localStorage.getItem(key)) || null
+  const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
+  let sidebarWidth = $state(savedNumber('sidebarWidth') ?? SIDEBAR_DEFAULT)
   /** Pixel height of the request pane; null keeps the default share of the window. */
-  let requestHeight = $state<number | null>(stored('requestHeight'))
+  let requestHeight = $state<number | null>(savedNumber('requestHeight'))
   let mainEl: HTMLElement
   let requestEl: HTMLElement
 
-  const resizeSidebar = (x: number) => (sidebarWidth = clamp(Math.round(x), 200, Math.min(640, window.innerWidth - 400)))
-  // Same bounds as the CSS min-height / max-height on .request.
+  const resizeSidebar = (x: number) =>
+    (sidebarWidth = clamp(Math.round(x), SIDEBAR_MIN, Math.min(SIDEBAR_MAX, window.innerWidth - MAIN_MIN_WIDTH)))
   const resizeRequest = (y: number) =>
-    (requestHeight = clamp(Math.round(y - requestEl.getBoundingClientRect().top), 120, mainEl.clientHeight - 200))
+    (requestHeight = clamp(Math.round(y - requestEl.getBoundingClientRect().top), REQUEST_MIN, mainEl.clientHeight - RESPONSE_MIN))
   const persistSizes = () => {
     localStorage.setItem('sidebarWidth', String(sidebarWidth))
     if (requestHeight) localStorage.setItem('requestHeight', String(requestHeight))
@@ -59,31 +63,30 @@
   /** Path of the open request file; null means an unsaved scratch request. */
   let current = $state<string | null>(null)
   let draft = $state<Draft>(emptyDraft())
-  let saved = $state<Request>(toRequest(emptyDraft()))
-  const dirty = $derived(JSON.stringify(toRequest(draft)) !== JSON.stringify(saved))
-  let tab = $state<Tab>('params')
+  // `saved`, `response` and `importReport` are only ever replaced whole, so `$state.raw`
+  // skips the deep change-tracking that `$state` would add to every nested value.
+  let saved = $state.raw<Request>(toRequest(emptyDraft()))
+  // `saved` changes rarely, so its JSON is kept instead of rebuilt on every keystroke.
+  const savedJson = $derived(JSON.stringify(saved))
+  const dirty = $derived(JSON.stringify(toRequest(draft)) !== savedJson)
 
-  let response = $state<Response | null>(null)
+  let response = $state.raw<Response | null>(null)
   let sendError = $state<string | null>(null)
   let sending = $state(false)
+  /** Counts sends, so an answer to an older send can't replace a newer one. */
   let sendSeq = 0
 
   let toast = $state<string | null>(null)
   let toastTimer: ReturnType<typeof setTimeout> | undefined
   let showEnv = $state(false)
-  let importReport = $state<ImportReport | null>(null)
+  let importReport = $state.raw<ImportReport | null>(null)
   let prompt = $state<{ title: string; placeholder?: string; resolve: (v: string | null) => void } | null>(null)
   let contextMenu = $state<{ x: number; y: number; node: Node } | null>(null)
   let renaming = $state<{ path: string; where: 'tree' | 'title' } | null>(null)
 
+  // Last folder name of the path; splits on both / and \ for Windows.
   const rootName = $derived(root?.split(/[\\/]/).filter(Boolean).pop() ?? '')
-  const currentName = $derived(current ? baseName(current).replace(/\.toml$/, '') : 'Untitled')
-  const badges = $derived<Record<Tab, string | number>>({
-    params: filledRows(draft.query) || '',
-    headers: filledRows(draft.headers) || '',
-    body: draft.bodyType === 'none' ? '' : draft.bodyType,
-    auth: draft.authType === 'none' ? '' : draft.authType,
-  })
+  const currentName = $derived(current ? displayName(current) : 'Untitled')
 
   function notify(msg: string) {
     toast = msg
@@ -162,12 +165,22 @@
     if (typeof path === 'string') await openCollection(path)
   }
 
+  async function showEnvs(list: string[]) {
+    envs = list
+    if (env && !envs.includes(env)) env = ''
+    await loadVarNames()
+  }
+
+  /** Re-read the request tree and the environment list from disk. */
   const refresh = () =>
     run(async () => {
-      ;[nodes, envs] = await Promise.all([api.tree(), api.listEnvironments()])
-      if (env && !envs.includes(env)) env = ''
-      await loadVarNames()
+      const [tree, list] = await Promise.all([api.tree(), api.listEnvironments()])
+      nodes = tree
+      await showEnvs(list)
     })
+
+  /** Only the environments changed, so the (possibly large) request tree is left alone. */
+  const refreshEnvs = () => run(async () => showEnvs(await api.listEnvironments()))
 
   async function importPostman() {
     const paths = await pickJsonFiles('Import Postman collection or environment')
@@ -257,11 +270,12 @@
 
   /** Point the open request and collapsed folders at `from`'s new path. */
   function rebasePaths(from: string, to: string) {
-    const rebase = (p: string) => (isWithin(p, from) ? to + p.slice(from.length) : p)
-    if (current) current = rebase(current)
-    const moved = [...collapsed].filter((p) => isWithin(p, from))
-    for (const p of moved) collapsed.delete(p)
-    for (const p of moved) collapsed.add(rebase(p))
+    const movePath = (path: string) => (isWithin(path, from) ? to + path.slice(from.length) : path)
+    if (current) current = movePath(current)
+    // A set can't rename its items: take the old paths out, then put the new ones in.
+    const moved = [...collapsed].filter((path) => isWithin(path, from))
+    for (const path of moved) collapsed.delete(path)
+    for (const path of moved) collapsed.add(movePath(path))
   }
 
   async function move(from: string, folder: string, anchor: string | null, after: boolean) {
@@ -340,33 +354,36 @@
     if (root) localStorage.setItem(`env:${root}`, env)
   })
 
+  const SECRET_MASK = '••••••'
+  /** Counts loads, so an older, slower load can't overwrite a newer one. */
   let varsSeq = 0
   /** Names `{{…}}` can resolve with the selected environment; a secret counts only if it has a value here. */
   async function loadVarNames() {
     const seq = ++varsSeq
     const rows = env ? await api.loadEnvironment(env).catch(() => []) : []
-    if (seq === varsSeq)
-      vars.known = new Map(rows.filter((r) => r.name && (!r.secret || r.stored)).map((r) => [r.name, r.secret ? '••••••' : r.value]))
+    if (seq !== varsSeq) return
+    const known = new Map<string, string>()
+    for (const row of rows) {
+      if (!row.name || (row.secret && !row.stored)) continue
+      known.set(row.name, row.secret ? SECRET_MASK : row.value)
+    }
+    vars.known = known
   }
 
+  // Reload the names whenever the environment or the collection changes.
   $effect(() => {
     void env
     void root
     loadVarNames()
   })
 
-  /** Switching to an empty JSON body seeds an empty object so there is somewhere to type. */
-  function setBodyType(t: BodyType) {
-    draft.bodyType = t
-    if (t === 'json' && !draft.bodyText.trim()) draft.bodyText = '{\n  \n}'
-  }
 
   /** Offers the newest GitHub release; dev builds skip it so they never replace themselves. */
   async function checkForUpdate() {
     const update = await check().catch(() => null)
     if (!update) return
-    const go = await choose(`soapi ${update.version} is available (you have ${update.currentVersion}).`, 'Update and restart', 'Later')
-    if (!go || !(await guardDirty())) return
+    const wantsUpdate = await choose(`soapi ${update.version} is available (you have ${update.currentVersion}).`, 'Update and restart', 'Later')
+    if (!wantsUpdate || !(await guardDirty())) return
     notify('Downloading update…')
     await run(async () => {
       await update.downloadAndInstall()
@@ -413,7 +430,7 @@
 
     {#if root}
       <div class="env">
-        <Select bind:value={env} options={['', ...envs]} label={(e) => e || 'No environment'} grow />
+        <Select bind:value={env} options={['', ...envs]} label={(name) => name || 'No environment'} grow />
         <button class="ghost" title="Edit environments" onclick={() => (showEnv = true)}><Icon name="sliders" /></button>
       </div>
     {/if}
@@ -472,46 +489,7 @@
 
     <section class="request" bind:this={requestEl} style:height={requestHeight ? `${requestHeight}px` : null}>
       <Resizer axis="y" ondrag={resizeRequest} onend={persistSizes} />
-      <div class="tabs">
-        {#each TABS as [id, label] (id)}
-          <button class:active={tab === id} onclick={() => (tab = id)}>
-            {label}{#if badges[id]}<span class="count">{badges[id]}</span>{/if}
-          </button>
-        {/each}
-      </div>
-
-      <div class="pane">
-        {#if tab === 'params'}
-          <KeyValue bind:rows={draft.query} keyPlaceholder="param" />
-        {:else if tab === 'headers'}
-          <KeyValue bind:rows={draft.headers} keyPlaceholder="Header" />
-        {:else if tab === 'body'}
-          <div class="choices">
-            {#each BODY_TYPES as [t, label] (t)}
-              <label><input type="radio" checked={draft.bodyType === t} onchange={() => setBodyType(t)} /> {label}</label>
-            {/each}
-          </div>
-          {#if draft.bodyType === 'json' || draft.bodyType === 'text'}
-            <div class="body-editor"><Editor bind:value={draft.bodyText} lang={draft.bodyType === 'json' ? 'json' : 'text'} highlightVars /></div>
-          {:else if draft.bodyType === 'form'}
-            <KeyValue bind:rows={draft.form} keyPlaceholder="field" />
-          {/if}
-        {:else}
-          <div class="choices">
-            {#each AUTH_TYPES as [t, label] (t)}
-              <label><input type="radio" bind:group={draft.authType} value={t} /> {label}</label>
-            {/each}
-          </div>
-          <div class="auth">
-            {#if draft.authType === 'bearer'}
-              <VarInput class="mono" placeholder={'{{token}}'} bind:value={draft.token} />
-            {:else if draft.authType === 'basic'}
-              <VarInput class="mono" placeholder="username" bind:value={draft.username} />
-              <input class="mono" type="password" placeholder="password" bind:value={draft.password} />
-            {/if}
-          </div>
-        {/if}
-      </div>
+      <RequestTabs bind:draft />
     </section>
 
     <ResponseView {response} error={sendError} {sending} />
@@ -523,7 +501,7 @@
     {envs}
     initial={env}
     {ask}
-    onchanged={refresh}
+    onchanged={refreshEnvs}
     onsaved={loadVarNames}
     onclose={() => (showEnv = false)}
     onerror={notify}
@@ -531,26 +509,7 @@
 {/if}
 
 {#if importReport}
-  <Modal onclose={() => (importReport = null)}>
-    <div class="dialog report">
-      <div class="report-title">Import finished</div>
-      <ul>
-        {#if importReport.requests}
-          <li>{importReport.requests} requests → <span class="mono">{importReport.folders.join(', ')}</span></li>
-        {/if}
-        {#if importReport.environments.length}
-          <li>Environments: <span class="mono">{importReport.environments.join(', ')}</span></li>
-        {/if}
-        {#if importReport.secrets}<li>{importReport.secrets} values stored in the keychain</li>{/if}
-      </ul>
-      {#if importReport.warnings.length}
-        <ul class="warnings mono">
-          {#each importReport.warnings as w, i (i)}<li>{w}</li>{/each}
-        </ul>
-      {/if}
-      <div class="report-actions"><button class="primary" onclick={() => (importReport = null)}>OK</button></div>
-    </div>
-  </Modal>
+  <ImportReportDialog report={importReport} onclose={() => (importReport = null)} />
 {/if}
 
 {#if prompt}
@@ -610,17 +569,6 @@
   .urlbar .primary { padding: 5px 20px; }
 
   .request { position: relative; height: 42%; min-height: 120px; max-height: calc(100% - 200px); flex-shrink: 0; display: flex; flex-direction: column; border-bottom: 1px solid var(--border); }
-  .pane { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
-  .choices { display: flex; gap: 16px; padding: 10px 12px 4px; color: var(--muted); }
-  .choices label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
-  .choices input { accent-color: var(--accent); }
-  .body-editor { flex: 1; min-height: 0; margin: 6px 12px 10px; border: 1px solid var(--border); border-radius: 5px; overflow: hidden; }
-  .auth { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; max-width: 520px; }
 
-  .report { width: min(640px, 90vw); max-height: 80vh; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
-  .report-title { font-weight: 600; }
-  .report ul { margin: 0; padding-left: 18px; }
-  .report .warnings { flex: 1; overflow: auto; font-size: 12px; color: var(--yellow); background: var(--bg); border: 1px solid var(--border); border-radius: 5px; padding: 8px 8px 8px 24px; user-select: text; -webkit-user-select: text; }
-  .report-actions { display: flex; justify-content: flex-end; }
   .toast { position: fixed; bottom: 16px; right: 16px; max-width: 480px; background: var(--panel-2); border: 1px solid var(--border); border-left: 3px solid var(--accent); padding: 10px 14px; border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); z-index: 30; white-space: pre-wrap; }
 </style>

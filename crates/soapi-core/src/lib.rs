@@ -3,6 +3,7 @@
 mod collection;
 mod environment;
 mod error;
+mod files;
 mod http;
 mod interpolate;
 mod model;

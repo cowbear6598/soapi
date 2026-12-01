@@ -5,8 +5,8 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::collection::{ENV_DIR, join};
-use crate::{Auth, Body, Collection, EnvVar, Error, Node, Request, Result, SecretStore};
+use crate::collection::{ENV_DIR, entries, join};
+use crate::{Auth, Body, Collection, EnvVar, Error, Request, Result, SecretStore};
 
 const SCHEMA: &str = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
 
@@ -143,21 +143,24 @@ impl Collection {
     pub fn export_postman_collection(&self) -> Result<String> {
         let doc = json!({
             "info": { "name": self.name(), "schema": SCHEMA },
-            "item": self.export_items(&self.tree()?)?,
+            "item": self.export_folder("")?,
         });
         Ok(serde_json::to_string_pretty(&doc).expect("JSON values always serialize"))
     }
 
-    fn export_items(&self, nodes: &[Node]) -> Result<Vec<Value>> {
-        nodes
-            .iter()
-            .map(|node| match node {
-                Node::Folder { name, children, .. } => Ok(json!({ "name": name, "item": self.export_items(children)? })),
-                Node::Request { name, path, .. } => {
-                    Ok(json!({ "name": name, "request": to_postman(&self.load_request(path)?) }))
-                }
-            })
-            .collect()
+    /// Walks the folders in tree order, reading each request file once.
+    fn export_folder(&self, folder: &str) -> Result<Vec<Value>> {
+        let mut items = Vec::new();
+        for (file, is_folder) in entries(&self.folder_dir(folder)?, folder.is_empty())? {
+            let path = join(folder, &file);
+            if is_folder {
+                items.push(json!({ "name": file, "item": self.export_folder(&path)? }));
+            } else {
+                let name = file.strip_suffix(".toml").unwrap_or(&file);
+                items.push(json!({ "name": name, "request": to_postman(&self.load_request(&path)?) }));
+            }
+        }
+        Ok(items)
     }
 
     /// Secret values are never exported; secrets appear with an empty value.
@@ -186,6 +189,7 @@ fn convert_request(r: &Value, auth: Option<&Value>, warnings: &mut Vec<String>) 
         ..Default::default()
     };
     apply_auth(non_null(r.get("auth")).or(auth), &mut req, warnings);
+    // The debug text holds every field of the request, so one search covers them all.
     if format!("{req:?}").contains("{{$") {
         warnings.push("uses Postman dynamic variables like {{$guid}}, which soapi doesn't support".into());
     }
@@ -400,6 +404,7 @@ fn text(v: Option<&Value>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Node;
     use crate::environment::MemStore;
 
     const COLLECTION: &str = r#"{

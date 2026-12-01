@@ -32,6 +32,9 @@
   }
   let { nodes, selected, collapsed, renaming, ops, depth = 0 }: Props = $props()
 
+  /** On a folder row, only the top 30% drops before it; the rest drops into it. */
+  const FOLDER_BEFORE_ZONE = 0.3
+
   const toggle = (path: string) => (collapsed.has(path) ? collapsed.delete(path) : collapsed.add(path))
 
   function dragstart(e: DragEvent, node: Node) {
@@ -46,8 +49,10 @@
     const from = drag.path
     if (!from || isWithin(node.path, from)) return
     const box = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    const y = (e.clientY - box.top) / box.height
-    const zone: DropZone = node.kind === 'folder' ? (y < 0.3 ? 'before' : 'into') : y < 0.5 ? 'before' : 'after'
+    const fractionDown = (e.clientY - box.top) / box.height
+    let zone: DropZone
+    if (node.kind === 'folder') zone = fractionDown < FOLDER_BEFORE_ZONE ? 'before' : 'into'
+    else zone = fractionDown < 0.5 ? 'before' : 'after'
     e.preventDefault()
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
     if (drag.target?.path !== node.path || drag.target.zone !== zone) drag.target = { path: node.path, zone }

@@ -94,8 +94,8 @@ pub fn list_collections(app: AppHandle) -> Res<Vec<CollectionInfo>> {
 
 #[tauri::command(async)]
 pub fn create_collection(app: AppHandle, name: String) -> Res<String> {
-    let c = Collection::create(&collections_dir(&app)?, &name)?;
-    Ok(c.root().to_string_lossy().into_owned())
+    let collection = Collection::create(&collections_dir(&app)?, &name)?;
+    Ok(collection.root().to_string_lossy().into_owned())
 }
 
 #[derive(Serialize)]
@@ -109,21 +109,21 @@ pub enum OpenResult {
 /// `decision` answers a previous `SharedId`: "share" its secrets, or "new_id" for this copy.
 #[tauri::command(async)]
 pub fn open_collection(state: State<'_, AppState>, path: String, decision: Option<String>) -> Res<OpenResult> {
-    let mut c = Collection::open(path)?;
+    let mut collection = Collection::open(path)?;
     match decision.as_deref() {
-        Some("share") => state.trust.allow(&c)?,
+        Some("share") => state.trust.allow(&collection)?,
         Some("new_id") => {
-            c = c.with_new_id()?;
-            state.trust.check(&c)?;
+            collection = collection.with_new_id()?;
+            state.trust.check(&collection)?;
         }
         _ => {
-            if let Trust::SharedWith(other) = state.trust.check(&c)? {
+            if let Trust::SharedWith(other) = state.trust.check(&collection)? {
                 return Ok(OpenResult::SharedId { other: other.to_string_lossy().into_owned() });
             }
         }
     }
-    let opened = OpenResult::Opened { tree: c.tree()?, envs: c.environments()? };
-    *state.collection.lock().unwrap() = Some(c);
+    let opened = OpenResult::Opened { tree: collection.tree()?, envs: collection.environments()? };
+    *state.collection.lock().unwrap() = Some(collection);
     // Cookies from one project must not leak into another.
     state.reset_client();
     Ok(opened)
@@ -198,21 +198,28 @@ pub fn delete_environment(state: State<'_, AppState>, name: String) -> Res<()> {
 /// `environments_only` refuses collection files (the environment editor's Import).
 #[tauri::command(async)]
 pub fn import_postman(state: State<'_, AppState>, paths: Vec<String>, environments_only: bool) -> Res<ImportReport> {
-    let c = state.collection()?;
+    let collection = state.collection()?;
     let mut report = ImportReport::default();
     for path in paths {
         let result = std::fs::read_to_string(&path)
             .map_err(|e| soapi_core::Error::Import(e.to_string()))
             .and_then(|json| match environments_only {
-                true => c.import_postman_environment(&json, &*state.keychain, &mut report),
-                false => c.import_postman(&json, &*state.keychain, &mut report),
+                true => collection.import_postman_environment(&json, &*state.keychain, &mut report),
+                false => collection.import_postman(&json, &*state.keychain, &mut report),
             });
         if let Err(e) = result {
-            let file = std::path::Path::new(&path).file_name().map_or(path.clone(), |f| f.to_string_lossy().into_owned());
-            report.warnings.push(format!("{file}: {e}"));
+            report.warnings.push(format!("{}: {e}", file_name_of(&path)));
         }
     }
     Ok(report)
+}
+
+/// `"/a/b/shop.json"` → `"shop.json"`; the whole path if it has no file name.
+fn file_name_of(path: &str) -> String {
+    match std::path::Path::new(path).file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => path.to_string(),
+    }
 }
 
 #[tauri::command(async)]
@@ -234,9 +241,9 @@ pub fn export_environment(state: State<'_, AppState>, name: String, path: String
 pub async fn send_request(state: State<'_, AppState>, request: Request, env: Option<String>) -> Res<Response> {
     let prepared = match env {
         Some(name) => {
-            let c = state.collection()?;
+            let collection = state.collection()?;
             let keychain = state.keychain.clone();
-            tauri::async_runtime::spawn_blocking(move || c.prepare(&request, &name, &*keychain))
+            tauri::async_runtime::spawn_blocking(move || collection.prepare(&request, &name, &*keychain))
                 .await
                 .map_err(|e| e.to_string())??
         }
