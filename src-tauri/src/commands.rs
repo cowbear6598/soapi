@@ -10,7 +10,7 @@ use soapi_core::reqwest::Client;
 use soapi_core::{Collection, EnvVar, ImportReport, Node, Request, Response, Trust, TrustList};
 use tauri::{AppHandle, Manager, State};
 
-use crate::secrets::Keychain;
+use crate::secrets::Vault;
 
 /// Crosses IPC as a plain string so the UI can show it as-is.
 pub struct CmdError(String);
@@ -39,16 +39,16 @@ pub struct AppState {
     collection: Mutex<Option<Collection>>,
     /// Holds the in-memory cookie jar. Replaced to clear cookies.
     client: Mutex<Client>,
-    keychain: Arc<Keychain>,
+    keychain: Arc<Vault>,
     trust: TrustList,
 }
 
 impl AppState {
-    pub fn new(trust_file: PathBuf) -> Self {
+    pub fn new(trust_file: PathBuf, secrets_dir: PathBuf) -> Self {
         Self {
             collection: Mutex::new(None),
             client: Mutex::new(soapi_core::default_client()),
-            keychain: Arc::default(),
+            keychain: Arc::new(Vault::new(secrets_dir)),
             trust: TrustList::new(trust_file),
         }
     }

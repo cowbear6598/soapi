@@ -13,8 +13,8 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
-            let trust_file = app.path().app_data_dir()?.join("trusted-collections.json");
-            app.manage(commands::AppState::new(trust_file));
+            let data = app.path().app_data_dir()?;
+            app.manage(commands::AppState::new(data.join("trusted-collections.json"), data));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
