@@ -3,7 +3,7 @@ import { Decoration, EditorView, MatchDecorator, ViewPlugin, type DecorationSet,
 import type { CompletionContext, CompletionResult } from '@codemirror/autocomplete'
 import { completeVar, OPEN_VAR_RE, suggest, VAR_RE, vars } from './vars.svelte'
 
-/** Decorations from `matcher`, rebuilt from scratch when a transaction carries `reset`. */
+/** Rebuilt from scratch when a transaction carries `reset`. */
 export function decorate(matcher: MatchDecorator, reset?: StateEffectType<null>) {
   return ViewPlugin.fromClass(
     class {
@@ -46,7 +46,7 @@ function varCompletions(ctx: CompletionContext): CompletionResult | null {
 /** `{{var}}` colouring plus name suggestions after `{{` (needs `autocompletion()` in the editor). */
 export const varSupport = [
   decorate(
-    new MatchDecorator({ regexp: new RegExp(VAR_RE.source, 'g'), decoration: (m) => (vars.known.has(m[1].trim()) ? ok : missing) }),
+    new MatchDecorator({ regexp: VAR_RE, decoration: (m) => (vars.known.has(m[1].trim()) ? ok : missing) }),
     refreshVars,
   ),
   EditorState.languageData.of(() => [{ autocomplete: varCompletions }]),

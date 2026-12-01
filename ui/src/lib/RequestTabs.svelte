@@ -4,11 +4,9 @@
   import KeyValue from './KeyValue.svelte'
   import VarInput from './VarInput.svelte'
 
-  // The request editor below the URL bar: params, headers, body and auth.
   let { draft = $bindable() }: { draft: Draft } = $props()
 
   type Tab = 'params' | 'headers' | 'body' | 'auth'
-  // Each pair is [value, label].
   const TABS: [Tab, string][] = [['params', 'Params'], ['headers', 'Headers'], ['body', 'Body'], ['auth', 'Auth']]
   const BODY_TYPES: [BodyType, string][] = [['none', 'none'], ['json', 'json'], ['text', 'text'], ['form', 'form-urlencoded']]
   const AUTH_TYPES: [AuthType, string][] = [['none', 'none'], ['bearer', 'Bearer token'], ['basic', 'Basic']]
@@ -48,7 +46,10 @@
       {/each}
     </div>
     {#if draft.bodyType === 'json' || draft.bodyType === 'text'}
-      <div class="body-editor"><Editor bind:value={draft.bodyText} lang={draft.bodyType === 'json' ? 'json' : 'text'} highlightVars /></div>
+      <!-- A fresh editor per request, so cursor, scroll and undo history don't carry over. -->
+      {#key draft}
+        <div class="body-editor"><Editor bind:value={draft.bodyText} lang={draft.bodyType} highlightVars /></div>
+      {/key}
     {:else if draft.bodyType === 'form'}
       <KeyValue bind:rows={draft.form} keyPlaceholder="field" />
     {/if}

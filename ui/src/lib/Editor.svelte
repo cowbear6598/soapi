@@ -96,8 +96,7 @@
   })
 
   $effect(() => {
-    const l = lang
-    view?.dispatch({ effects: language.reconfigure(langExt(l)) })
+    view?.dispatch({ effects: language.reconfigure(langExt(lang)) })
   })
 </script>
 

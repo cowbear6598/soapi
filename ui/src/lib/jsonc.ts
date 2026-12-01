@@ -1,7 +1,7 @@
 import { StreamLanguage } from '@codemirror/language'
 
-// JSON with // and /* */ comments, as Postman allows in raw JSON bodies.
-// The stock JSON grammar stops at the first comment and miscolours the rest.
+// Postman allows // and /* */ comments in raw JSON bodies, but the stock JSON
+// grammar stops at the first comment and miscolours the rest.
 
 interface State {
   inBlockComment: boolean

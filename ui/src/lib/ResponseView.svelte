@@ -45,17 +45,24 @@
   <div class="content">
     {#if error && !sending}
       <div class="error mono">{error}</div>
-    {:else if response && tab === 'body'}
-      {#if response.binary}<div class="note muted">Body is not valid UTF-8; shown lossily.</div>{/if}
-      <Editor value={response.body} readonly links lang={response.json ? 'json' : 'text'} />
     {:else if response}
-      <table class="headers mono">
-        <tbody>
-          {#each response.headers as [k, v], i (i)}
-            <tr><td class="k">{k}</td><td class="v">{v}</td></tr>
-          {/each}
-        </tbody>
-      </table>
+      <!-- Kept mounted on the Headers tab so a large body isn't re-parsed and keeps its scroll;
+           a fresh editor per response, so the old cursor and scroll don't carry over. -->
+      {#key response}
+        <div class="body" class:hidden={tab !== 'body'}>
+          {#if response.binary}<div class="note muted">Body is not valid UTF-8; shown lossily.</div>{/if}
+          <Editor value={response.body} readonly links lang={response.json ? 'json' : 'text'} />
+        </div>
+      {/key}
+      {#if tab === 'headers'}
+        <table class="headers mono">
+          <tbody>
+            {#each response.headers as [k, v]}
+              <tr><td class="k">{k}</td><td class="v">{v}</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
     {/if}
   </div>
 </section>
@@ -72,6 +79,8 @@
   .status.server { color: var(--red); }
   .content { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
   .error { margin: 16px; padding: 12px; border: 1px solid rgba(240, 113, 120, 0.35); background: rgba(240, 113, 120, 0.08); border-radius: 6px; color: var(--red); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
+  .body { display: contents; }
+  .body.hidden { display: none; }
   .note { padding: 6px 12px; font-size: 12px; }
   .headers { border-collapse: collapse; margin: 8px 12px; font-size: 12px; user-select: text; -webkit-user-select: text; }
   .headers td { padding: 4px 16px 4px 0; vertical-align: top; border-bottom: 1px solid var(--panel-2); }
