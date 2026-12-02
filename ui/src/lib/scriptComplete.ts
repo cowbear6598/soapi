@@ -8,9 +8,9 @@ const fn = (label: string, detail: string, info: string): Completion => ({ label
 
 const VARS: Completion[] = [
   fn('get', '(name)', 'Value of a variable from the selected environment (or set earlier in this script); undefined if unset.'),
-  fn('set', '(name, value)', 'Set {{name}} for this send. Objects are stored as JSON. Not written back to the environment.'),
+  fn('set', '(name, value)', 'Set {{name}} for this send. Objects are stored as JSON. Variables the environment defines can only be read.'),
   fn('has', '(name)', 'Whether the variable is set.'),
-  fn('unset', '(name)', 'Remove the variable for this send.'),
+  fn('unset', '(name)', 'Remove a variable this script set.'),
 ]
 
 const JWT: Completion[] = [

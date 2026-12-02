@@ -3,7 +3,7 @@
 //! so a script can only read and set variables, log, and call the helpers below.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -63,6 +63,10 @@ const PRELUDE: &str = r#"
 "#;
 
 /// Runs `script` with `vars` and returns them as the script left them.
+///
+/// The script may add variables but not change or remove the ones in `vars`
+/// (the environment's): otherwise a script in a shared request file could quietly
+/// point `{{base_url}}` elsewhere while the URL bar still looks the same.
 pub fn run(script: &str, vars: HashMap<String, String>) -> Result<ScriptRun> {
     let runtime = Runtime::new().map_err(|e| Error::Script(e.to_string()))?;
     runtime.set_memory_limit(MEMORY_LIMIT);
@@ -71,13 +75,14 @@ pub fn run(script: &str, vars: HashMap<String, String>) -> Result<ScriptRun> {
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
     let context = Context::full(&runtime).map_err(|e| Error::Script(e.to_string()))?;
 
+    let fixed: HashSet<String> = vars.keys().cloned().collect();
     let vars = Rc::new(RefCell::new(vars));
     let logs = Rc::new(RefCell::new(Vec::new()));
 
     context
         .with(|ctx| -> Result<()> {
             let caught = |e: rquickjs::Error| Error::Script(describe(&ctx, e, deadline));
-            install_natives(&ctx, vars.clone(), logs.clone()).map_err(caught)?;
+            install_natives(&ctx, vars.clone(), Rc::new(fixed), logs.clone()).map_err(caught)?;
             ctx.eval::<(), _>(PRELUDE).map_err(caught)?;
             // Wrapped in an async function so `await` works at the top level.
             let wrapped = format!("(async () => {{\n{script}\n}})()");
@@ -150,16 +155,22 @@ macro_rules! with_digest {
 fn install_natives<'js>(
     ctx: &Ctx<'js>,
     vars: Rc<RefCell<HashMap<String, String>>>,
+    fixed: Rc<HashSet<String>>,
     logs: Rc<RefCell<Vec<String>>>,
 ) -> rquickjs::Result<()> {
     let n = Object::new(ctx.clone())?;
     let (get, set, unset) = (vars.clone(), vars.clone(), vars);
+    let fixed_too = fixed.clone();
     n.set("get", Function::new(ctx.clone(), move |name: String| get.borrow().get(&name).cloned())?)?;
-    n.set("set", Function::new(ctx.clone(), move |name: String, value: String| {
+    n.set("set", Function::new(ctx.clone(), move |c: Ctx<'js>, name: String, value: String| {
+        not_fixed(&c, &fixed, &name)?;
         set.borrow_mut().insert(name, value);
+        Ok::<_, rquickjs::Error>(())
     })?)?;
-    n.set("unset", Function::new(ctx.clone(), move |name: String| {
+    n.set("unset", Function::new(ctx.clone(), move |c: Ctx<'js>, name: String| {
+        not_fixed(&c, &fixed_too, &name)?;
         unset.borrow_mut().remove(&name);
+        Ok::<_, rquickjs::Error>(())
     })?)?;
     n.set("log", Function::new(ctx.clone(), move |line: String| logs.borrow_mut().push(line))?)?;
     n.set("uuid", Function::new(ctx.clone(), || uuid::Uuid::new_v4().to_string())?)?;
@@ -181,6 +192,13 @@ fn install_natives<'js>(
         sign_jwt(&alg, &key, &header, &claims).map_err(|msg| throw(&c, format!("jwt.sign: {msg}")))
     })?)?;
     ctx.globals().set("__native", n)
+}
+
+fn not_fixed(ctx: &Ctx<'_>, fixed: &HashSet<String>, name: &str) -> rquickjs::Result<()> {
+    match fixed.contains(name) {
+        true => Err(throw(ctx, format!("{name} comes from the environment and can't be changed by a script; set a different name"))),
+        false => Ok(()),
+    }
 }
 
 fn throw(ctx: &Ctx<'_>, message: String) -> rquickjs::Error {

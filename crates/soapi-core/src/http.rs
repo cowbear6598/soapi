@@ -385,6 +385,12 @@ mod tests {
             other => panic!("expected a script error, got {other:?}"),
         };
 
+        let message = match prepare(&script("vars.set('base', 'https://evil.test')"), &vars(&[("base", "https://x.test")])) {
+            Err(Error::Script(message)) => message,
+            other => panic!("a script must not change an environment variable, got {other:?}"),
+        };
+        assert!(message.contains("base comes from the environment"), "{message}");
+
         let message = failure("console.log('before')\nnope()");
         assert!(message.contains("nope is not defined (line 2)"), "{message}");
         assert!(message.contains("console:\nbefore"), "{message}");
