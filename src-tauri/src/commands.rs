@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use soapi_core::reqwest::Client;
-use soapi_core::{Collection, EnvVar, ImportReport, Node, Request, Response, Trust, TrustList};
+use soapi_core::{Collection, CookieInfo, CookieJar, EnvVar, ImportReport, Node, Request, Response, Trust, TrustList};
 use tauri::{AppHandle, Manager, State};
 
 use crate::secrets::Vault;
@@ -37,17 +37,19 @@ type Res<T> = Result<T, CmdError>;
 
 pub struct AppState {
     collection: Mutex<Option<Collection>>,
-    /// Holds the in-memory cookie jar. Replaced to clear cookies.
-    client: Mutex<Client>,
+    client: Client,
+    cookies: Arc<CookieJar>,
     keychain: Arc<Vault>,
     trust: TrustList,
 }
 
 impl AppState {
     pub fn new(trust_file: PathBuf, secrets_dir: PathBuf) -> Self {
+        let cookies = Arc::new(CookieJar::default());
         Self {
             collection: Mutex::new(None),
-            client: Mutex::new(soapi_core::default_client()),
+            client: soapi_core::default_client(cookies.clone()),
+            cookies,
             keychain: Arc::new(Vault::new(secrets_dir)),
             trust: TrustList::new(trust_file),
         }
@@ -56,10 +58,6 @@ impl AppState {
     /// Cloned out of the lock (it is just a path and an id) so slow I/O never holds it.
     fn collection(&self) -> Res<Collection> {
         self.collection.lock().unwrap().clone().ok_or_else(|| "no collection is open".to_string().into())
-    }
-
-    fn reset_client(&self) {
-        *self.client.lock().unwrap() = soapi_core::default_client();
     }
 }
 
@@ -125,7 +123,7 @@ pub fn open_collection(state: State<'_, AppState>, path: String, decision: Optio
     let opened = OpenResult::Opened { tree: collection.tree()?, envs: collection.environments()? };
     *state.collection.lock().unwrap() = Some(collection);
     // Cookies from one project must not leak into another.
-    state.reset_client();
+    state.cookies.clear();
     Ok(opened)
 }
 
@@ -147,6 +145,11 @@ pub fn save_request(state: State<'_, AppState>, path: String, request: Request) 
 #[tauri::command(async)]
 pub fn create_request(state: State<'_, AppState>, folder: String, name: String, request: Option<Request>) -> Res<String> {
     Ok(state.collection()?.create_request(&folder, &name, &request.unwrap_or_default())?)
+}
+
+#[tauri::command(async)]
+pub fn duplicate_request(state: State<'_, AppState>, path: String) -> Res<String> {
+    Ok(state.collection()?.duplicate_request(&path)?)
 }
 
 #[tauri::command(async)]
@@ -239,21 +242,36 @@ pub fn export_environment(state: State<'_, AppState>, name: String, path: String
 /// Sends the request as currently shown in the editor (saved or not).
 #[tauri::command]
 pub async fn send_request(state: State<'_, AppState>, request: Request, env: Option<String>) -> Res<Response> {
-    let prepared = match env {
-        Some(name) => {
-            let collection = state.collection()?;
-            let keychain = state.keychain.clone();
-            tauri::async_runtime::spawn_blocking(move || collection.prepare(&request, &name, &*keychain))
-                .await
-                .map_err(|e| e.to_string())??
+    // Off the async runtime: reading secrets can wait on a keychain prompt, and a
+    // pre-request script can run for seconds.
+    let target = env.map(|name| state.collection().map(|c| (c, name))).transpose()?;
+    let keychain = state.keychain.clone();
+    let prepared = tauri::async_runtime::spawn_blocking(move || match target {
+        Some((collection, name)) => collection.prepare(&request, &name, &*keychain),
+        None => soapi_core::prepare(&request, &HashMap::new()),
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    soapi_core::send(&state.client, &prepared).await.map_err(|e| {
+        // The script's logs are often what explains a failed send (a URL it built, say).
+        match prepared.logs.is_empty() {
+            true => e.into(),
+            false => format!("{e}\n\nconsole:\n{}", prepared.logs.join("\n")).into(),
         }
-        None => soapi_core::prepare(&request, &HashMap::new())?,
-    };
-    let client = state.client.lock().unwrap().clone();
-    Ok(soapi_core::send(&client, &prepared).await?)
+    })
+}
+
+#[tauri::command]
+pub fn list_cookies(state: State<'_, AppState>) -> Vec<CookieInfo> {
+    state.cookies.list()
+}
+
+#[tauri::command]
+pub fn delete_cookie(state: State<'_, AppState>, domain: String, path: String, name: String) {
+    state.cookies.remove(&domain, &path, &name);
 }
 
 #[tauri::command]
 pub fn clear_cookies(state: State<'_, AppState>) {
-    state.reset_client();
+    state.cookies.clear();
 }

@@ -213,6 +213,32 @@ impl Collection {
         Ok(rel)
     }
 
+    /// Copy a request to `<name> copy` (or `<name> copy (2)`…) right after the original.
+    /// The file is copied as-is, so comments and formatting carry over.
+    pub fn duplicate_request(&self, rel: &str) -> Result<String> {
+        let src = self.resolve(rel)?;
+        let (folder, file) = split_parent(rel);
+        let stem = file.strip_suffix(".toml").ok_or_else(|| Error::InvalidPath(rel.to_string()))?;
+        let text = read(&src)?;
+        parse::<Request>(&src, &text)?;
+        let rel_of = |name: &str| join(folder, &format!("{name}.toml"));
+        let copy = rel_of(&self.unique_name(rel_of, &format!("{stem} copy"))?);
+        write(&self.resolve(&copy)?, &text)?;
+        self.move_node(&copy, folder, Some(file), true)
+    }
+
+    /// `base`, or `base (2)`, `base (3)`… whichever path `rel` doesn't exist yet.
+    pub(crate) fn unique_name(&self, rel: impl Fn(&str) -> String, base: &str) -> Result<String> {
+        let mut n = 1;
+        loop {
+            let candidate = if n == 1 { base.to_string() } else { format!("{base} ({n})") };
+            if !self.resolve(&rel(&candidate))?.exists() {
+                return Ok(candidate);
+            }
+            n += 1;
+        }
+    }
+
     pub fn create_folder(&self, parent: &str, name: &str) -> Result<String> {
         let rel = join(parent, file_name(name)?);
         let path = self.resolve(&rel)?;
@@ -400,6 +426,29 @@ mod tests {
     use crate::Body;
 
     #[test]
+    fn duplicates_requests_next_to_the_original() {
+        let parent = tempfile::tempdir().unwrap();
+        let c = Collection::create(parent.path(), "shop").unwrap();
+        c.create_folder("", "users").unwrap();
+        let req = Request { url: "{{base}}/users".into(), pre_request: "vars.set('a', 1)".into(), ..Default::default() };
+        let rel = c.create_request("users", "create", &req).unwrap();
+        c.create_request("users", "list", &Request::default()).unwrap();
+
+        assert_eq!(c.duplicate_request(&rel).unwrap(), "users/create copy.toml");
+        assert_eq!(c.duplicate_request(&rel).unwrap(), "users/create copy (2).toml");
+        assert_eq!(c.load_request("users/create copy.toml").unwrap(), req);
+        let names: Vec<_> = c
+            .children("users")
+            .unwrap()
+            .into_iter()
+            .map(|n| match n {
+                Node::Folder { name, .. } | Node::Request { name, .. } => name,
+            })
+            .collect();
+        assert_eq!(names, ["create", "create copy (2)", "create copy", "list"]);
+    }
+
+    #[test]
     fn round_trips_requests_and_builds_tree() {
         let parent = tempfile::tempdir().unwrap();
         let c = Collection::create(parent.path(), "shop").unwrap();
@@ -413,8 +462,11 @@ mod tests {
         req.url = "{{base}}/users".into();
         req.headers.insert("X-Trace".into(), "1".into());
         req.body = Some(Body::Json { content: "{\n  \"name\": \"soap\"\n}".into() });
+        req.pre_request = "const t = `a\\nb \"q\" '''`\nsoapi.vars.set('t', t)\n".into();
         c.save_request(&rel, &req).unwrap();
         assert_eq!(c.load_request(&rel).unwrap(), req);
+        let file = std::fs::read_to_string(c.root().join(&rel)).unwrap();
+        assert!(file.contains("pre_request = \"\"\""), "a script is stored as a readable multi-line string:\n{file}");
 
         c.create_request("", "health", &Request::default()).unwrap();
 

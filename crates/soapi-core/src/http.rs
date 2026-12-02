@@ -1,11 +1,14 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
 use serde::Serialize;
 
 use crate::interpolate::interpolate;
-use crate::{Auth, Body, Error, Request, Result};
+use crate::script;
+use crate::{Auth, Body, CookieJar, Error, Request, Result};
 
 /// A request with every `{{var}}` already substituted, ready to send.
 #[derive(Debug, Clone, PartialEq)]
@@ -16,6 +19,8 @@ pub struct Prepared {
     pub headers: Vec<(String, String)>,
     pub auth: Option<Auth>,
     pub body: Option<Body>,
+    /// `console.log` output of the pre-request script.
+    pub logs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -30,6 +35,7 @@ pub struct Response {
     pub binary: bool,
     pub size: usize,
     pub elapsed_ms: u64,
+    pub logs: Vec<String>,
 }
 
 /// Postman lets raw JSON bodies carry `//` and `/* */` comments and drops them
@@ -73,8 +79,18 @@ fn strip_json_comments(src: &str) -> String {
     out
 }
 
-/// Substitute variables everywhere. Fails with every missing name at once.
+/// Run the pre-request script, then substitute variables everywhere.
+/// Fails with every missing name at once.
+///
+/// The script can run for seconds, so call this off the async runtime.
 pub fn prepare(req: &Request, vars: &HashMap<String, String>) -> Result<Prepared> {
+    let (vars, logs) = if req.pre_request.trim().is_empty() {
+        (Cow::Borrowed(vars), Vec::new())
+    } else {
+        let run = script::run(&req.pre_request, vars.clone())?;
+        (Cow::Owned(run.vars), run.logs)
+    };
+    let vars = vars.as_ref();
     let mut missing = Vec::new();
     let mut fill = |text: &str| interpolate(text, vars, &mut missing);
     let mut fill_pairs = |map: &IndexMap<String, String>| -> Vec<(String, String)> {
@@ -101,6 +117,7 @@ pub fn prepare(req: &Request, vars: &HashMap<String, String>) -> Result<Prepared
                 fields: fields.iter().map(|(k, v)| (fill(k), fill(v))).collect(),
             },
         }),
+        logs,
     };
     if missing.is_empty() {
         Ok(prepared)
@@ -113,13 +130,12 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A client with sane defaults. Build once and reuse: it pools connections.
 ///
-/// It keeps an in-memory cookie jar, so a `Set-Cookie` from a login request is
-/// sent on later requests like a browser would. Nothing is written to disk;
-/// build a new client to clear the jar.
-pub fn default_client() -> reqwest::Client {
+/// Cookies go in `jar`, so a `Set-Cookie` from a login request is sent on later
+/// requests like a browser would.
+pub fn default_client(jar: Arc<CookieJar>) -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(concat!("soapi/", env!("CARGO_PKG_VERSION")))
-        .cookie_store(true)
+        .cookie_provider(jar)
         .timeout(REQUEST_TIMEOUT)
         .build()
         .expect("TLS backend should initialise")
@@ -129,7 +145,7 @@ pub async fn send(client: &reqwest::Client, p: &Prepared) -> Result<Response> {
     let builder = build_request(client, p)?;
     let start = Instant::now();
     let resp = builder.send().await.map_err(describe)?;
-    read_response(resp, start).await
+    read_response(resp, start, p.logs.clone()).await
 }
 
 fn build_request(client: &reqwest::Client, p: &Prepared) -> Result<reqwest::RequestBuilder> {
@@ -174,7 +190,7 @@ fn build_request(client: &reqwest::Client, p: &Prepared) -> Result<reqwest::Requ
 }
 
 /// `start` is when the request was sent, for `elapsed_ms`.
-async fn read_response(resp: reqwest::Response, start: Instant) -> Result<Response> {
+async fn read_response(resp: reqwest::Response, start: Instant, logs: Vec<String>) -> Result<Response> {
     let status = resp.status();
     let headers: Vec<(String, String)> = resp
         .headers()
@@ -207,6 +223,7 @@ async fn read_response(resp: reqwest::Response, start: Instant) -> Result<Respon
         binary,
         size,
         elapsed_ms,
+        logs,
     })
 }
 
@@ -244,6 +261,10 @@ mod tests {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
+    fn client() -> reqwest::Client {
+        default_client(Arc::default())
+    }
+
     #[tokio::test]
     async fn sends_interpolated_request() {
         let server = MockServer::start().await;
@@ -274,7 +295,7 @@ mod tests {
         req.query.insert("page".into(), "2".into());
         let v = vars(&[("base", &server.uri()), ("token", "s3cret"), ("who", "soap")]);
 
-        let resp = send(&default_client(), &prepare(&req, &v).unwrap()).await.unwrap();
+        let resp = send(&client(), &prepare(&req, &v).unwrap()).await.unwrap();
         assert_eq!(resp.status, 201);
         assert_eq!(resp.status_text, "Created");
         assert!(resp.json);
@@ -283,7 +304,7 @@ mod tests {
 
         // Only http(s): a request file must not be able to read local files.
         let file = Request { url: "file:///etc/passwd".into(), ..Default::default() };
-        let err = send(&default_client(), &prepare(&file, &vars(&[])).unwrap()).await.unwrap_err();
+        let err = send(&client(), &prepare(&file, &vars(&[])).unwrap()).await.unwrap_err();
         assert!(matches!(err, Error::InvalidUrl(_)));
     }
 
@@ -300,7 +321,8 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = default_client();
+        let jar = Arc::new(CookieJar::default());
+        let client = default_client(jar.clone());
         let get = |p: &str| Prepared {
             method: "GET".into(),
             url: format!("{}{p}", server.uri()),
@@ -308,11 +330,70 @@ mod tests {
             headers: vec![],
             auth: None,
             body: None,
+            logs: vec![],
         };
         assert_eq!(send(&client, &get("/login")).await.unwrap().status, 200);
         assert_eq!(send(&client, &get("/me")).await.unwrap().status, 200);
-        // A fresh client starts with an empty jar.
-        assert_eq!(send(&default_client(), &get("/me")).await.unwrap().status, 404);
+        let host = reqwest::Url::parse(&server.uri()).unwrap().host_str().unwrap().to_string();
+        let listed: Vec<_> = jar.list().into_iter().map(|c| (c.domain, c.path, c.name, c.value)).collect();
+        assert_eq!(listed, vec![(host, "/".into(), "session".into(), "abc".into())]);
+        jar.clear();
+        assert!(jar.list().is_empty());
+        assert_eq!(send(&client, &get("/me")).await.unwrap().status, 404);
     }
 
+    #[tokio::test]
+    async fn pre_request_script_signs_a_jwt_the_server_receives() {
+        let server = MockServer::start().await;
+        Mock::given(path("/login")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
+        let req = Request {
+            method: "POST".into(),
+            url: "{{base}}/login".into(),
+            pre_request: "const token = jwt.sign({ sub: vars.get('user') }, vars.get('secret'), { header: { kid: 'k1' } })\n\
+                          vars.set('jwt', token)\n\
+                          console.log('signed for', vars.get('user'))"
+                .into(),
+            headers: [("X-User".to_string(), "{{user}}".to_string())].into_iter().collect(),
+            auth: Some(Auth::Bearer { token: "{{jwt}}".into() }),
+            body: Some(Body::Json { content: r#"{ "token": "{{jwt}}" }"#.into() }),
+            ..Default::default()
+        };
+        let v = vars(&[("base", &server.uri()), ("user", "soap"), ("secret", "s3cret")]);
+        let resp = send(&client(), &prepare(&req, &v).unwrap()).await.unwrap();
+        assert_eq!(resp.logs, ["signed for soap"]);
+
+        let received = &server.received_requests().await.unwrap()[0];
+        assert_eq!(received.headers["x-user"], "soap");
+        let token = received.headers["authorization"].to_str().unwrap().strip_prefix("Bearer ").unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&received.body).unwrap();
+        assert_eq!(body["token"], token, "the body gets the same token");
+
+        assert_eq!(jsonwebtoken::decode_header(token).unwrap().kid.as_deref(), Some("k1"));
+        let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+        validation.required_spec_claims.clear();
+        validation.validate_exp = false;
+        let key = jsonwebtoken::DecodingKey::from_secret(b"s3cret").unwrap();
+        let claims = jsonwebtoken::decode::<serde_json::Value>(token, &key, &validation).unwrap().claims;
+        assert_eq!(claims["sub"], "soap");
+    }
+
+    #[test]
+    fn pre_request_script_errors_are_clear_and_scripts_are_boxed_in() {
+        let script = |source: &str| Request { url: "https://x.test/{{t}}".into(), pre_request: source.into(), ..Default::default() };
+        let failure = |source: &str| match prepare(&script(source), &vars(&[])) {
+            Err(Error::Script(message)) => message,
+            other => panic!("expected a script error, got {other:?}"),
+        };
+
+        let message = failure("console.log('before')\nnope()");
+        assert!(message.contains("nope is not defined (line 2)"), "{message}");
+        assert!(message.contains("console:\nbefore"), "{message}");
+
+        let escape = "vars.set('t', [typeof fetch, typeof require, typeof process, typeof std].join())";
+        assert_eq!(prepare(&script(escape), &vars(&[])).unwrap().url, "https://x.test/undefined,undefined,undefined,undefined");
+
+        let start = Instant::now();
+        assert!(failure("while (true) {}").contains("stopped after"));
+        assert!(start.elapsed() < crate::script::TIME_LIMIT + Duration::from_secs(2));
+    }
 }

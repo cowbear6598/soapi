@@ -25,6 +25,7 @@ fn main() {
             commands::load_request,
             commands::save_request,
             commands::create_request,
+            commands::duplicate_request,
             commands::create_folder,
             commands::move_node,
             commands::rename_node,
@@ -38,6 +39,8 @@ fn main() {
             commands::export_collection,
             commands::export_environment,
             commands::send_request,
+            commands::list_cookies,
+            commands::delete_cookie,
             commands::clear_cookies,
         ])
         .run(tauri::generate_context!())

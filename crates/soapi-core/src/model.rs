@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 pub struct Request {
     pub method: String,
     pub url: String,
+    /// JavaScript run before sending; variables it sets fill `{{…}}` in this request.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pre_request: String,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub query: IndexMap<String, String>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
@@ -21,6 +24,7 @@ impl Default for Request {
         Self {
             method: "GET".into(),
             url: String::new(),
+            pre_request: String::new(),
             query: IndexMap::new(),
             headers: IndexMap::new(),
             auth: None,
@@ -47,7 +51,7 @@ pub enum Body {
 /// One environment file (`environments/<name>.toml`).
 ///
 /// `vars` are plain values that are safe to commit. `secrets` lists only the
-/// *names* of sensitive variables; their values live in the OS keychain.
+/// *names* of sensitive variables; their values live in the app's encrypted secret store.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Environment {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

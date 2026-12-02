@@ -40,6 +40,9 @@ pub enum Error {
     #[error("invalid header {name}: {message}")]
     InvalidHeader { name: String, message: String },
 
+    #[error("pre-request script: {0}")]
+    Script(String),
+
     #[error("request failed: {0}")]
     Http(String),
 }

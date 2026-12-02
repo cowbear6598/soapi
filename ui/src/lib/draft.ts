@@ -21,6 +21,7 @@ export interface Draft {
   bodyType: BodyType
   bodyText: string
   form: Row[]
+  preRequest: string
 }
 
 /** Key/value editors always end with one blank row to type into. */
@@ -42,6 +43,9 @@ const toMap = (rows: Row[]): Record<string, string> => {
   return out
 }
 
+// CodeMirror turns \r\n into \n on load; normalising here keeps the request from looking edited.
+const lf = (text: string) => text.replace(/\r\n?/g, '\n')
+
 export const emptyDraft = (): Draft => toDraft({ method: 'GET', url: '' })
 
 export function toDraft(r: Request): Draft {
@@ -56,14 +60,15 @@ export function toDraft(r: Request): Draft {
     username: r.auth?.type === 'basic' ? r.auth.username : '',
     password: r.auth?.type === 'basic' ? r.auth.password : '',
     bodyType: body?.type ?? 'none',
-    // CodeMirror turns \r\n into \n on load; normalising here keeps the request from looking edited.
-    bodyText: body && body.type !== 'form' ? body.content.replace(/\r\n?/g, '\n') : '',
+    bodyText: body && body.type !== 'form' ? lf(body.content) : '',
     form: toRows(body?.type === 'form' ? body.fields : undefined),
+    preRequest: lf(r.pre_request ?? ''),
   }
 }
 
 export function toRequest(d: Draft): Request {
   const r: Request = { method: d.method, url: d.url.trim() }
+  if (d.preRequest.trim()) r.pre_request = d.preRequest
   const query = toMap(d.query)
   const headers = toMap(d.headers)
   if (Object.keys(query).length) r.query = query

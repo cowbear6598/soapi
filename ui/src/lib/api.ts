@@ -13,6 +13,8 @@ export type Body =
 export interface Request {
   method: string
   url: string
+  /** JavaScript run before sending; variables it sets fill `{{…}}` in this request. */
+  pre_request?: string
   query?: Record<string, string>
   headers?: Record<string, string>
   auth?: Auth | null
@@ -33,6 +35,19 @@ export interface Response {
   binary: boolean
   size: number
   elapsed_ms: number
+  /** `console.log` output of the pre-request script. */
+  logs: string[]
+}
+
+export interface Cookie {
+  domain: string
+  path: string
+  name: string
+  value: string
+  /** Unix seconds; null is a session cookie, kept until the app quits, the jar is cleared or the collection changes. */
+  expires: number | null
+  secure: boolean
+  http_only: boolean
 }
 
 /** `stored` is only set when loading: whether the keychain already holds a value. */
@@ -71,6 +86,7 @@ export const api = {
   saveRequest: (path: string, request: Request) => invoke<void>('save_request', { path, request }),
   createRequest: (folder: string, name: string, request?: Request) =>
     invoke<string>('create_request', { folder, name, request }),
+  duplicateRequest: (path: string) => invoke<string>('duplicate_request', { path }),
   createFolder: (parent: string, name: string) => invoke<string>('create_folder', { parent, name }),
   renameNode: (path: string, name: string) => invoke<string>('rename_node', { path, name }),
   deleteNode: (path: string) => invoke<void>('delete_node', { path }),
@@ -86,5 +102,8 @@ export const api = {
   exportCollection: (path: string) => invoke<void>('export_collection', { path }),
   exportEnvironment: (name: string, path: string) => invoke<void>('export_environment', { name, path }),
   sendRequest: (request: Request, env: string | null) => invoke<Response>('send_request', { request, env }),
+  listCookies: () => invoke<Cookie[]>('list_cookies'),
+  deleteCookie: (c: Pick<Cookie, 'domain' | 'path' | 'name'>) =>
+    invoke<void>('delete_cookie', { domain: c.domain, path: c.path, name: c.name }),
   clearCookies: () => invoke<void>('clear_cookies'),
 }

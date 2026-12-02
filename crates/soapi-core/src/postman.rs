@@ -106,10 +106,17 @@ impl Collection {
                 let file = self.unique_name(|n| join(dir, &format!("{n}.toml")), &name)?;
                 let label = join(dir, &file);
                 let mut warnings = Vec::new();
-                if has_scripts(item) {
-                    warnings.push("scripts were skipped".to_string());
+                let mut req = convert_request(r, auth, &mut warnings);
+                for (listen, script) in scripts(item) {
+                    if listen != "prerequest" {
+                        warnings.push(format!("{listen} script was skipped"));
+                        continue;
+                    }
+                    if let Some(api) = POSTMAN_ONLY.iter().find(|api| script.contains(*api)) {
+                        warnings.push(format!("pre-request script uses {api}, which soapi doesn't have; edit it before sending"));
+                    }
+                    req.pre_request = script;
                 }
-                let req = convert_request(r, auth, &mut warnings);
                 self.save_request(&format!("{label}.toml"), &req)?;
                 order.push(format!("{file}.toml"));
                 report.requests += 1;
@@ -128,17 +135,6 @@ impl Collection {
         Ok(())
     }
 
-    /// `base`, or `base (2)`, `base (3)`… whichever path `rel` doesn't exist yet.
-    fn unique_name(&self, rel: impl Fn(&str) -> String, base: &str) -> Result<String> {
-        let mut n = 1;
-        loop {
-            let candidate = if n == 1 { base.to_string() } else { format!("{base} ({n})") };
-            if !self.resolve(&rel(&candidate))?.exists() {
-                return Ok(candidate);
-            }
-            n += 1;
-        }
-    }
 
     pub fn export_postman_collection(&self) -> Result<String> {
         let doc = json!({
@@ -157,7 +153,13 @@ impl Collection {
                 items.push(json!({ "name": file, "item": self.export_folder(&path)? }));
             } else {
                 let name = file.strip_suffix(".toml").unwrap_or(&file);
-                items.push(json!({ "name": name, "request": to_postman(&self.load_request(&path)?) }));
+                let req = self.load_request(&path)?;
+                let mut item = json!({ "name": name, "request": to_postman(&req) });
+                if !req.pre_request.is_empty() {
+                    let exec: Vec<&str> = req.pre_request.split('\n').collect();
+                    item["event"] = json!([{ "listen": "prerequest", "script": { "type": "text/javascript", "exec": exec } }]);
+                }
+                items.push(item);
             }
         }
         Ok(items)
@@ -357,12 +359,21 @@ fn enabled_pairs(v: Option<&Value>) -> IndexMap<String, String> {
 }
 
 fn has_scripts(v: &Value) -> bool {
-    v.get("event").and_then(Value::as_array).into_iter().flatten().any(|e| {
-        match e.pointer("/script/exec") {
-            Some(Value::Array(lines)) => lines.iter().any(|l| l.as_str().is_some_and(|s| !s.trim().is_empty())),
-            Some(Value::String(s)) => !s.trim().is_empty(),
-            _ => false,
-        }
+    scripts(v).next().is_some()
+}
+
+/// Postman script APIs soapi doesn't have; its scripts use `vars` and `jwt` instead.
+const POSTMAN_ONLY: &[&str] = &["pm.", "postman.", "CryptoJS", "require("];
+
+/// `(listen, source)` for each non-empty script, e.g. `("prerequest", "…")`.
+fn scripts(v: &Value) -> impl Iterator<Item = (&str, String)> {
+    v.get("event").and_then(Value::as_array).into_iter().flatten().filter_map(|e| {
+        let source = match e.pointer("/script/exec") {
+            Some(Value::Array(lines)) => lines.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"),
+            Some(Value::String(s)) => s.clone(),
+            _ => return None,
+        };
+        (!source.trim().is_empty()).then(|| (str_at(e, "listen"), source))
     })
 }
 
@@ -418,7 +429,10 @@ mod tests {
               "header": [{ "key": "X-On", "value": "1" }, { "key": "X-Off", "value": "1", "disabled": true }],
               "url": { "raw": "{{base_url}}/users/:id?expand=orders", "variable": [{ "key": "id", "value": "42" }] }
           }},
-          { "name": "Create user", "event": [{ "listen": "test", "script": { "exec": ["pm.test('ok')"] } }],
+          { "name": "Create user", "event": [
+              { "listen": "test", "script": { "exec": ["pm.test('ok')"] } },
+              { "listen": "prerequest", "script": { "exec": ["const t = CryptoJS.SHA256('x')", "pm.environment.set('t', t)"] } }
+            ],
             "request": {
               "method": "POST",
               "url": "{{base_url}}/users",
@@ -457,7 +471,7 @@ mod tests {
         assert_eq!(report.requests, 4);
         assert_eq!(report.secrets, 1);
         let warnings = report.warnings.join("\n");
-        for expected in ["Create user: scripts were skipped", "1 multipart file field(s) were dropped", "as environment \"Shop API\""] {
+        for expected in ["Create user: test script was skipped", "Create user: pre-request script uses pm.", "1 multipart file field(s) were dropped", "as environment \"Shop API\""] {
             assert!(warnings.contains(expected), "missing {expected:?} in:\n{warnings}");
         }
 
@@ -468,6 +482,7 @@ mod tests {
 
         let create = c.load_request("Shop API/Users/Create user.toml").unwrap();
         assert_eq!(create.body, Some(Body::Json { content: r#"{"name":"soap"}"#.into() }));
+        assert_eq!(create.pre_request, "const t = CryptoJS.SHA256('x')\npm.environment.set('t', t)");
 
         let upload = c.load_request("Shop API/Upload.toml").unwrap();
         assert_eq!(upload.auth, None, "noauth overrides the inherited auth");

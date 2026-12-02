@@ -2,7 +2,9 @@
   import { onMount, untrack } from 'svelte'
   import { EditorView, basicSetup } from 'codemirror'
   import { Compartment, EditorState, Transaction } from '@codemirror/state'
-  import { Decoration, MatchDecorator } from '@codemirror/view'
+  import { Decoration, MatchDecorator, placeholder as placeholderText } from '@codemirror/view'
+  import { javascript } from '@codemirror/lang-javascript'
+  import { scriptCompletions } from './scriptComplete'
   import { openUrl } from '@tauri-apps/plugin-opener'
   import { decorate, refreshVars, varSupport } from './cm'
   import { vars } from './vars.svelte'
@@ -15,12 +17,20 @@
     lang = 'json',
     highlightVars = false,
     links = false,
-  }: { value?: string; readonly?: boolean; lang?: 'json' | 'text'; highlightVars?: boolean; links?: boolean } = $props()
+    placeholder = '',
+  }: {
+    value?: string
+    readonly?: boolean
+    lang?: 'json' | 'text' | 'js'
+    highlightVars?: boolean
+    links?: boolean
+    placeholder?: string
+  } = $props()
 
   let el: HTMLDivElement
   let view: EditorView | undefined
   const language = new Compartment()
-  const langExt = (l: string) => (l === 'json' ? jsonc : [])
+  const langExt = (l: string) => (l === 'json' ? jsonc : l === 'js' ? [javascript(), scriptCompletions] : [])
 
   const linkPlugin = decorate(
     new MatchDecorator({
@@ -47,6 +57,7 @@
       '.cm-gutters': { backgroundColor: 'var(--bg)', border: 'none', color: 'var(--faint)' },
       '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'rgba(255,255,255,0.03)' },
       '&.cm-focused': { outline: 'none' },
+      '.cm-placeholder': { color: 'var(--faint)', whiteSpace: 'pre-wrap' },
     },
     { dark: true },
   )
@@ -64,6 +75,7 @@
           language.of(langExt(lang)),
           highlightVars ? varSupport : [],
           links ? [linkPlugin, linkClick] : [],
+          placeholder ? placeholderText(placeholder) : [],
           EditorState.readOnly.of(readonly),
           EditorView.updateListener.of((u) => {
             // A read-only editor only changes when `value` does, so there is nothing to send back.

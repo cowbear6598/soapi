@@ -1,2 +1,4 @@
 [vars]
 base_url = "https://httpbin.org"
+# Demo only: real signing keys belong in a secret variable.
+jwt_secret = "change-me"

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Collection, Environment, Error, Prepared, Request, Result};
 
-/// Where secret values live. The app backs this with the OS keychain.
+/// Where secret values live. The app backs this with an encrypted file whose key is in the OS credential store.
 ///
 /// Secrets are stored as one map per environment so that sending a request
 /// costs a single lookup (and, on macOS, at most one keychain access prompt).
@@ -153,7 +153,7 @@ mod tests {
         };
         let send_ok = async |c: &Collection| {
             let p = c.prepare(&req, "dev", &store).unwrap();
-            assert_eq!(send(&default_client(), &p).await.unwrap().status, 200);
+            assert_eq!(send(&default_client(Default::default()), &p).await.unwrap().status, 200);
         };
         send_ok(&c).await;
 

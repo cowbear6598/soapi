@@ -1,0 +1,21 @@
+method = "POST"
+url = "{{base_url}}/anything"
+pre_request = """
+// Sign a short-lived JWT before each send; {{jwt}} is then usable anywhere below.
+const now = Math.floor(Date.now() / 1000)
+const token = jwt.sign({ sub: 'demo-user', iat: now, exp: now + 300 }, vars.get('jwt_secret'))
+vars.set('jwt', token)
+console.log('signed', token)
+"""
+
+[auth]
+type = "bearer"
+token = "{{jwt}}"
+
+[body]
+type = "json"
+content = """
+{
+  "token": "{{jwt}}"
+}
+"""

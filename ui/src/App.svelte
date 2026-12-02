@@ -9,6 +9,7 @@
   import { emptyDraft, toDraft, toRequest, type Draft } from './lib/draft'
   import EnvEditor from './lib/EnvEditor.svelte'
   import ContextMenu from './lib/ContextMenu.svelte'
+  import Cookies from './lib/Cookies.svelte'
   import Icon from './lib/Icon.svelte'
   import ImportReportDialog from './lib/ImportReportDialog.svelte'
   import Popover from './lib/Popover.svelte'
@@ -21,7 +22,7 @@
   import Tree, { type TreeOps } from './lib/Tree.svelte'
   import VarInput from './lib/VarInput.svelte'
   import { vars } from './lib/vars.svelte'
-  import { displayName, isWithin, removeNode, renameNode, setChildren, setMethod } from './lib/tree'
+  import { displayName, isWithin, parentOf, removeNode, renameNode, setChildren, setMethod } from './lib/tree'
   import { drag, endDrag } from './lib/drag.svelte'
 
   const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
@@ -75,6 +76,7 @@
   let sending = $state(false)
   /** Counts sends, so an answer to an older send can't replace a newer one. */
   let sendSeq = 0
+  let cookieVersion = $state(0)
 
   let toast = $state<string | null>(null)
   let toastTimer: ReturnType<typeof setTimeout> | undefined
@@ -129,6 +131,7 @@
       env = envs.includes(lastEnv) ? lastEnv : ''
       localStorage.setItem('collection', path)
       loadDraft(null)
+      cookieVersion++
     } catch (e) {
       if (restoring) localStorage.removeItem('collection')
       else notify(String(e))
@@ -241,6 +244,7 @@
       }
     } finally {
       if (seq === sendSeq) sending = false
+      cookieVersion++
     }
   }
 
@@ -252,6 +256,14 @@
       collapsed.delete(folder)
       await reloadFolder(folder)
       await select(path)
+    })
+  }
+
+  async function duplicate(node: Node) {
+    await run(async () => {
+      const copy = await api.duplicateRequest(node.path)
+      await reloadFolder(parentOf(node.path))
+      await select(copy)
     })
   }
 
@@ -333,12 +345,6 @@
     })
   }
 
-  const clearCookies = () =>
-    run(async () => {
-      await api.clearCookies()
-      notify('Cookies cleared.')
-    })
-
   function keydown(e: KeyboardEvent) {
     if (!(e.metaKey || e.ctrlKey) || prompt || showEnv || importReport) return
     if (e.key === 's') {
@@ -357,7 +363,8 @@
   const SECRET_MASK = '••••••'
   /** Counts loads, so an older, slower load can't overwrite a newer one. */
   let varsSeq = 0
-  /** Names `{{…}}` can resolve with the selected environment; a secret counts only if it has a value here. */
+  /** Names the selected environment defines; a secret counts only if it has a value here. */
+  let envVars = $state.raw(new Map<string, string>())
   async function loadVarNames() {
     const seq = ++varsSeq
     const rows = env ? await api.loadEnvironment(env).catch(() => []) : []
@@ -367,8 +374,19 @@
       if (!row.name || (row.secret && !row.stored)) continue
       known.set(row.name, row.secret ? SECRET_MASK : row.value)
     }
-    vars.known = known
+    envVars = known
   }
+
+  // `….set('name', …)` calls in the pre-request script, so `{{name}}` isn't shown as undefined.
+  // Kept as one string so typing elsewhere in the script doesn't recolour every editor.
+  const SCRIPT_SET_RE = /\bvars\.set\(\s*(['"`])([^'"`]+)\1/g
+  const scriptVarNames = $derived([...new Set([...draft.preRequest.matchAll(SCRIPT_SET_RE)].map((m) => m[2]))].join('\n'))
+
+  $effect(() => {
+    const known = new Map(envVars)
+    for (const name of scriptVarNames.split('\n')) if (name) known.set(name, 'set by pre-request')
+    vars.known = known
+  })
 
   // Reload the names whenever the environment or the collection changes.
   $effect(() => {
@@ -455,8 +473,6 @@
       <div class="footer">
         <button class="ghost" title="Import Postman collection / environment JSON" onclick={importPostman}>Import</button>
         <button class="ghost" title="Export as Postman collection JSON" onclick={exportCollection}>Export</button>
-        <span class="spacer"></span>
-        <button class="ghost" title="Forget all cookies received in this session" onclick={clearCookies}>Clear cookies</button>
       </div>
     {/if}
   </aside>
@@ -489,7 +505,9 @@
 
     <section class="request" bind:this={requestEl} style:height={requestHeight ? `${requestHeight}px` : null}>
       <Resizer axis="y" ondrag={resizeRequest} onend={persistSizes} />
-      <RequestTabs bind:draft />
+      <RequestTabs bind:draft>
+        {#snippet actions()}<Cookies version={cookieVersion} onerror={notify} />{/snippet}
+      </RequestTabs>
     </section>
 
     <ResponseView {response} error={sendError} {sending} />
@@ -530,6 +548,8 @@
       <button onclick={() => newRequest(node.path)}>New request</button>
       <button onclick={() => newFolder(node.path)}>New folder</button>
       <hr />
+    {:else}
+      <button onclick={() => duplicate(node)}>Duplicate</button>
     {/if}
     <button onclick={() => (renaming = { path: node.path, where: 'tree' })}>Rename</button>
     <button class="danger" onclick={() => remove(node)}>Delete</button>
@@ -561,7 +581,6 @@
   .title :global(.rename) { flex: 0 1 360px; font-weight: 600; font-size: 14px; }
   .badge { font-size: 11px; border: 1px solid var(--border); border-radius: 4px; padding: 0 6px; }
   .title .dirty { color: var(--red); }
-  .spacer { flex: 1; }
 
   .urlbar { display: flex; gap: 6px; padding: 8px 12px; }
   .method { width: 104px; display: flex; }
