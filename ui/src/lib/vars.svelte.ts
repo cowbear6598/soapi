@@ -1,4 +1,4 @@
-/** name → value shown in suggestions. */
+/** `known` maps each name to the value shown in suggestions. */
 export const vars = $state({ known: new Map<string, string>() })
 
 // Same rule as interpolate.rs: `{{`, then up to the first `}}`, name trimmed.

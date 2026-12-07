@@ -42,6 +42,7 @@ const GLOBALS: Completion[] = [
 ]
 
 const VAR_ARG_RE = /\bvars\.(?:get|set|has|unset)\(\s*(['"`])([^'"`]*)$/
+const MEMBER_RE = /\b(\w+)\.(\w*)$/
 const IGNORED = new Set(['LineComment', 'BlockComment', 'String', 'TemplateString'])
 
 function complete(ctx: CompletionContext): CompletionResult | null {
@@ -57,9 +58,9 @@ function complete(ctx: CompletionContext): CompletionResult | null {
   }
   if (IGNORED.has(syntaxTree(ctx.state).resolveInner(ctx.pos, -1).name)) return null
 
-  const member = ctx.matchBefore(/\b(\w+)\.(\w*)$/)
+  const member = ctx.matchBefore(MEMBER_RE)
   if (member) {
-    const [, object, typed] = member.text.match(/(\w+)\.(\w*)$/)!
+    const [, object, typed] = member.text.match(MEMBER_RE)!
     const options = MEMBERS[object]
     return options ? { from: ctx.pos - typed.length, options, validFor: /^\w*$/ } : null
   }

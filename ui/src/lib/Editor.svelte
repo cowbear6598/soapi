@@ -2,7 +2,10 @@
   import { onMount, untrack } from 'svelte'
   import { EditorView, basicSetup } from 'codemirror'
   import { Compartment, EditorState, Transaction } from '@codemirror/state'
-  import { Decoration, MatchDecorator, placeholder as placeholderText } from '@codemirror/view'
+  import { Decoration, MatchDecorator, keymap, placeholder as placeholderText, type Command } from '@codemirror/view'
+  import { indentLess, indentMore } from '@codemirror/commands'
+  import { acceptCompletion } from '@codemirror/autocomplete'
+  import { indentUnit } from '@codemirror/language'
   import { javascript } from '@codemirror/lang-javascript'
   import { scriptCompletions } from './scriptComplete'
   import { openUrl } from '@tauri-apps/plugin-opener'
@@ -48,6 +51,16 @@
     },
   })
 
+  // CodeMirror leaves Tab to the browser, which moves focus out of the editor.
+  // Esc then Tab still does that. A read-only editor never takes Tab.
+  const tab: Command = (view) => {
+    if (view.state.readOnly) return false
+    if (acceptCompletion(view)) return true
+    if (view.state.selection.ranges.some((r) => !r.empty)) return indentMore(view)
+    view.dispatch(view.state.replaceSelection(view.state.facet(indentUnit)), { scrollIntoView: true, userEvent: 'input' })
+    return true
+  }
+
   const theme = EditorView.theme(
     {
       '.cm-link': { textDecoration: 'underline', textDecorationColor: 'color-mix(in srgb, currentColor 45%, transparent)', cursor: 'pointer' },
@@ -69,6 +82,7 @@
         doc: value,
         extensions: [
           basicSetup,
+          keymap.of([{ key: 'Tab', run: tab, shift: indentLess }]),
           oneDark,
           theme,
           EditorView.lineWrapping,
