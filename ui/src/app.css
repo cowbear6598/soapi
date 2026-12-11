@@ -68,6 +68,12 @@ button.danger:hover:not(:disabled) { color: var(--red); }
 .m-DELETE { color: var(--red); }
 .m-HEAD, .m-OPTIONS { color: var(--muted); }
 
+.status { font-weight: 600; }
+.status.ok { color: var(--green); }
+.status.redirect { color: var(--blue); }
+.status.client { color: var(--yellow); }
+.status.server { color: var(--red); }
+
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); padding: 0 12px; }
 .tabs button {
   background: none; border: none; border-bottom: 2px solid transparent;

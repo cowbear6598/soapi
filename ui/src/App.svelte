@@ -4,7 +4,7 @@
   import { open, save as saveDialog } from '@tauri-apps/plugin-dialog'
   import { relaunch } from '@tauri-apps/plugin-process'
   import { check } from '@tauri-apps/plugin-updater'
-  import { api, type CollectionInfo, type ImportReport, type Node, type Request, type Response } from './lib/api'
+  import { api, type CollectionInfo, type Exchange, type ImportReport, type LogEntry, type Node, type Request } from './lib/api'
   import { attempt, choose, confirmWarn, pickJsonFiles } from './lib/dialog'
   import { emptyDraft, toDraft, toRequest, type Draft } from './lib/draft'
   import EnvEditor from './lib/EnvEditor.svelte'
@@ -35,7 +35,6 @@
   let env = $state('')
   const collapsed = new SvelteSet<string>()
 
-  // Pane size limits in pixels.
   const SIDEBAR_DEFAULT = 260
   const SIDEBAR_MIN = 200
   const SIDEBAR_MAX = 640
@@ -64,19 +63,40 @@
   /** Path of the open request file; null means an unsaved scratch request. */
   let current = $state<string | null>(null)
   let draft = $state<Draft>(emptyDraft())
-  // `saved`, `response` and `importReport` are only ever replaced whole, so `$state.raw`
+  // `saved`, `exchange`, `log` and `importReport` are only ever replaced whole, so `$state.raw`
   // skips the deep change-tracking that `$state` would add to every nested value.
   let saved = $state.raw<Request>(toRequest(emptyDraft()))
   // `saved` changes rarely, so its JSON is kept instead of rebuilt on every keystroke.
   const savedJson = $derived(JSON.stringify(saved))
   const dirty = $derived(JSON.stringify(toRequest(draft)) !== savedJson)
 
-  let response = $state.raw<Response | null>(null)
-  let sendError = $state<string | null>(null)
+  /** The last send of the open request. */
+  let exchange = $state.raw<Exchange | null>(null)
   let sending = $state(false)
   /** Counts sends, so an answer to an older send can't replace a newer one. */
   let sendSeq = 0
   let cookieVersion = $state(0)
+  /** Every send this session, oldest first; in memory only, since it holds resolved secrets. */
+  let log = $state.raw<LogEntry[]>([])
+  const LOG_MAX = 200
+  const LOG_BODY_MAX = 100_000
+  // Bodies are cut for the log, so 200 large ones don't stay in memory.
+  const cut = <T extends { body: string | null }>(part: T): T =>
+    part.body && part.body.length > LOG_BODY_MAX ? { ...part, body: part.body.slice(0, LOG_BODY_MAX) + '\n… truncated' } : part
+
+  function record(name: string, request: Request, { logs, sent, response, error }: Exchange) {
+    const entry: LogEntry = {
+      at: new Date(),
+      name,
+      method: sent?.method ?? request.method,
+      url: sent?.url ?? request.url,
+      logs,
+      sent: sent && cut(sent),
+      response: response && cut(response),
+      error,
+    }
+    log = [...log, entry].slice(-LOG_MAX)
+  }
 
   let toast = $state<string | null>(null)
   let toastTimer: ReturnType<typeof setTimeout> | undefined
@@ -108,8 +128,7 @@
     current = path
     draft = req ? toDraft(req) : emptyDraft()
     saved = toRequest(draft)
-    response = null
-    sendError = null
+    exchange = null
   }
 
   /** `restoring`: reopening last session's folder, which may have moved since. */
@@ -174,7 +193,6 @@
     await loadVarNames()
   }
 
-  /** Re-read the request tree and the environment list from disk. */
   const refresh = () =>
     run(async () => {
       const [tree, list] = await Promise.all([api.tree(), api.listEnvironments()])
@@ -233,15 +251,15 @@
     if (!draft.url.trim() || sending) return
     const seq = ++sendSeq
     sending = true
-    sendError = null
+    const request = toRequest(draft)
+    const name = currentName
     try {
-      const res = await api.sendRequest(toRequest(draft), env || null)
-      if (seq === sendSeq) response = res
-    } catch (e) {
-      if (seq === sendSeq) {
-        sendError = String(e)
-        response = null
-      }
+      // A rejection means it failed before the request was even prepared (the collection went away, say).
+      const result = await api
+        .sendRequest(request, env || null)
+        .catch((e): Exchange => ({ logs: [], sent: null, error: String(e) }))
+      record(name, request, result)
+      if (seq === sendSeq) exchange = result
     } finally {
       if (seq === sendSeq) sending = false
       cookieVersion++
@@ -510,7 +528,7 @@
       </RequestTabs>
     </section>
 
-    <ResponseView {response} error={sendError} {sending} />
+    <ResponseView {exchange} {sending} {log} onclearlog={() => (log = [])} />
   </main>
 </div>
 

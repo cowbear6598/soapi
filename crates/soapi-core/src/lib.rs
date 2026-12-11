@@ -16,7 +16,7 @@ pub use collection::{Collection, Node};
 pub use cookies::{CookieInfo, CookieJar};
 pub use environment::{EnvVar, SecretStore};
 pub use error::{Error, Result};
-pub use http::{Prepared, Response, default_client, prepare, send};
+pub use http::{Prepared, Response, Sent, build, default_client, prepare, send};
 pub use model::{Auth, Body, Environment, Request};
 pub use postman::ImportReport;
 pub use trust::{Trust, TrustList};

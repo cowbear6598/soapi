@@ -4,7 +4,6 @@ export const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastInd
 export const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 /** What the sidebar shows: the file name without `.toml`. */
 export const displayName = (path: string) => baseName(path).replace(/\.toml$/, '')
-/** `path` is `root` itself or somewhere inside it. */
 export const isWithin = (path: string, root: string) => path === root || path.startsWith(root + '/')
 
 // Local edits to the sidebar tree, so a change doesn't re-read every request file.

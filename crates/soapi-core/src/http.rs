@@ -35,7 +35,44 @@ pub struct Response {
     pub binary: bool,
     pub size: usize,
     pub elapsed_ms: u64,
-    pub logs: Vec<String>,
+}
+
+/// The request as it goes out, for the console.
+#[derive(Debug, Clone, Serialize)]
+pub struct Sent {
+    pub method: String,
+    /// With the query string.
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+}
+
+impl Sent {
+    /// The client adds the cookie and user-agent headers only while sending, so
+    /// they are filled in here the way it will; `host` and `accept` are not listed.
+    pub fn of(request: &reqwest::Request, jar: &CookieJar) -> Self {
+        use reqwest::cookie::CookieStore;
+        use reqwest::header::{COOKIE, USER_AGENT};
+
+        let mut headers = header_pairs(request.headers());
+        let mut fill = |name: reqwest::header::HeaderName, value: Option<String>| {
+            if let (false, Some(value)) = (request.headers().contains_key(&name), value) {
+                headers.push((name.to_string(), value));
+            }
+        };
+        fill(COOKIE, jar.cookies(request.url()).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()));
+        fill(USER_AGENT, Some(CLIENT_NAME.to_string()));
+        Self {
+            method: request.method().to_string(),
+            url: request.url().to_string(),
+            headers,
+            body: request.body().and_then(|b| b.as_bytes()).map(|b| String::from_utf8_lossy(b).into_owned()),
+        }
+    }
+}
+
+fn header_pairs(headers: &reqwest::header::HeaderMap) -> Vec<(String, String)> {
+    headers.iter().map(|(k, v)| (k.to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect()
 }
 
 /// Postman lets raw JSON bodies carry `//` and `/* */` comments and drops them
@@ -127,28 +164,28 @@ pub fn prepare(req: &Request, vars: &HashMap<String, String>) -> Result<Prepared
 }
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const CLIENT_NAME: &str = concat!("soapi/", env!("CARGO_PKG_VERSION"));
 
-/// A client with sane defaults. Build once and reuse: it pools connections.
+/// Build once and reuse: it pools connections.
 ///
 /// Cookies go in `jar`, so a `Set-Cookie` from a login request is sent on later
 /// requests like a browser would.
 pub fn default_client(jar: Arc<CookieJar>) -> reqwest::Client {
     reqwest::Client::builder()
-        .user_agent(concat!("soapi/", env!("CARGO_PKG_VERSION")))
+        .user_agent(CLIENT_NAME)
         .cookie_provider(jar)
         .timeout(REQUEST_TIMEOUT)
         .build()
         .expect("TLS backend should initialise")
 }
 
-pub async fn send(client: &reqwest::Client, p: &Prepared) -> Result<Response> {
-    let builder = build_request(client, p)?;
+pub async fn send(client: &reqwest::Client, request: reqwest::Request) -> Result<Response> {
     let start = Instant::now();
-    let resp = builder.send().await.map_err(describe)?;
-    read_response(resp, start, p.logs.clone()).await
+    let resp = client.execute(request).await.map_err(describe)?;
+    read_response(resp, start).await
 }
 
-fn build_request(client: &reqwest::Client, p: &Prepared) -> Result<reqwest::RequestBuilder> {
+pub fn build(client: &reqwest::Client, p: &Prepared) -> Result<reqwest::Request> {
     let method = reqwest::Method::from_bytes(p.method.as_bytes())
         .map_err(|_| Error::InvalidMethod(p.method.clone()))?;
     let url = reqwest::Url::parse(&p.url).map_err(|e| Error::InvalidUrl(format!("{}: {e}", p.url)))?;
@@ -186,23 +223,17 @@ fn build_request(client: &reqwest::Client, p: &Prepared) -> Result<reqwest::Requ
     } else if let Some(Body::Form { fields }) = &p.body {
         builder = builder.form(fields);
     }
-    Ok(builder)
+    builder.build().map_err(describe)
 }
 
-/// `start` is when the request was sent, for `elapsed_ms`.
-async fn read_response(resp: reqwest::Response, start: Instant, logs: Vec<String>) -> Result<Response> {
+async fn read_response(resp: reqwest::Response, start: Instant) -> Result<Response> {
     let status = resp.status();
-    let headers: Vec<(String, String)> = resp
-        .headers()
-        .iter()
-        .map(|(k, v)| (k.to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
-        .collect();
+    let headers = header_pairs(resp.headers());
     let bytes = resp.bytes().await.map_err(describe)?;
     let elapsed_ms = start.elapsed().as_millis() as u64;
 
     let size = bytes.len();
     // Turning the bytes into text reuses their memory instead of copying them.
-    // Text that isn't valid UTF-8 is repaired with � and flagged as binary.
     let (decoded, binary) = match String::from_utf8(Vec::from(bytes)) {
         Ok(text) => (text, false),
         Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
@@ -223,7 +254,6 @@ async fn read_response(resp: reqwest::Response, start: Instant, logs: Vec<String
         binary,
         size,
         elapsed_ms,
-        logs,
     })
 }
 
@@ -263,6 +293,10 @@ mod tests {
 
     fn client() -> reqwest::Client {
         default_client(Arc::default())
+    }
+
+    async fn send(client: &reqwest::Client, p: &Prepared) -> Result<Response> {
+        super::send(client, build(client, p)?).await
     }
 
     #[tokio::test]
@@ -333,6 +367,10 @@ mod tests {
             logs: vec![],
         };
         assert_eq!(send(&client, &get("/login")).await.unwrap().status, 200);
+        // The console lists the cookie the client is about to add.
+        let sent = Sent::of(&build(&client, &get("/me")).unwrap(), &jar);
+        assert_eq!(sent.url, format!("{}/me", server.uri()));
+        assert!(sent.headers.contains(&("cookie".into(), "session=abc".into())), "{:?}", sent.headers);
         assert_eq!(send(&client, &get("/me")).await.unwrap().status, 200);
         let host = reqwest::Url::parse(&server.uri()).unwrap().host_str().unwrap().to_string();
         let listed: Vec<_> = jar.list().into_iter().map(|c| (c.domain, c.path, c.name, c.value)).collect();
@@ -359,8 +397,9 @@ mod tests {
             ..Default::default()
         };
         let v = vars(&[("base", &server.uri()), ("user", "soap"), ("secret", "s3cret")]);
-        let resp = send(&client(), &prepare(&req, &v).unwrap()).await.unwrap();
-        assert_eq!(resp.logs, ["signed for soap"]);
+        let prepared = prepare(&req, &v).unwrap();
+        assert_eq!(prepared.logs, ["signed for soap"]);
+        send(&client(), &prepared).await.unwrap();
 
         let received = &server.received_requests().await.unwrap()[0];
         assert_eq!(received.headers["x-user"], "soap");

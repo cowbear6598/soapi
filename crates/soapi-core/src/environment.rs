@@ -119,7 +119,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::{Auth, default_client, send};
+    use crate::{Auth, build, default_client, send};
 
     fn var(name: &str, value: &str, secret: bool) -> EnvVar {
         EnvVar { name: name.into(), value: value.into(), secret, stored: false }
@@ -153,7 +153,8 @@ mod tests {
         };
         let send_ok = async |c: &Collection| {
             let p = c.prepare(&req, "dev", &store).unwrap();
-            assert_eq!(send(&default_client(Default::default()), &p).await.unwrap().status, 200);
+            let client = default_client(Default::default());
+            assert_eq!(send(&client, build(&client, &p).unwrap()).await.unwrap().status, 200);
         };
         send_ok(&c).await;
 

@@ -1,5 +1,5 @@
-//! Commands use `#[tauri::command(async)]` so file and keychain I/O (which can
-//! block on a keychain unlock prompt) runs off the main thread and never freezes the UI.
+//! Commands that touch files or the keychain use `#[tauri::command(async)]`, so that I/O (which
+//! can block on a keychain unlock prompt) runs off the main thread and never freezes the UI.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use soapi_core::reqwest::Client;
-use soapi_core::{Collection, CookieInfo, CookieJar, EnvVar, ImportReport, Node, Request, Response, Trust, TrustList};
+use soapi_core::{Collection, CookieInfo, CookieJar, EnvVar, ImportReport, Node, Request, Response, Sent, Trust, TrustList};
 use tauri::{AppHandle, Manager, State};
 
 use crate::secrets::Vault;
@@ -217,7 +217,6 @@ pub fn import_postman(state: State<'_, AppState>, paths: Vec<String>, environmen
     Ok(report)
 }
 
-/// `"/a/b/shop.json"` → `"shop.json"`; the whole path if it has no file name.
 fn file_name_of(path: &str) -> String {
     match std::path::Path::new(path).file_name() {
         Some(name) => name.to_string_lossy().into_owned(),
@@ -239,9 +238,27 @@ pub fn export_environment(state: State<'_, AppState>, name: String, path: String
     Ok(())
 }
 
+/// One send, for the response pane and the console. It failed when `outcome` is an error:
+/// `sent` is then missing if the request never got built (a script error, an unset variable).
+#[derive(Serialize)]
+pub struct Exchange {
+    /// `console.log` output of the pre-request script.
+    logs: Vec<String>,
+    sent: Option<Sent>,
+    #[serde(flatten)]
+    outcome: Outcome,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Response(Response),
+    Error(String),
+}
+
 /// Sends the request as currently shown in the editor (saved or not).
 #[tauri::command]
-pub async fn send_request(state: State<'_, AppState>, request: Request, env: Option<String>) -> Res<Response> {
+pub async fn send_request(state: State<'_, AppState>, request: Request, env: Option<String>) -> Res<Exchange> {
     // Off the async runtime: reading secrets can wait on a keychain prompt, and a
     // pre-request script can run for seconds.
     let target = env.map(|name| state.collection().map(|c| (c, name))).transpose()?;
@@ -251,13 +268,20 @@ pub async fn send_request(state: State<'_, AppState>, request: Request, env: Opt
         None => soapi_core::prepare(&request, &HashMap::new()),
     })
     .await
-    .map_err(|e| e.to_string())??;
-    soapi_core::send(&state.client, &prepared).await.map_err(|e| {
-        // The script's logs are often what explains a failed send (a URL it built, say).
-        match prepared.logs.is_empty() {
-            true => e.into(),
-            false => format!("{e}\n\nconsole:\n{}", prepared.logs.join("\n")).into(),
-        }
+    .map_err(|e| e.to_string())?;
+    let failed = |logs, sent, e: soapi_core::Error| Exchange { logs, sent, outcome: Outcome::Error(e.to_string()) };
+    let prepared = match prepared {
+        Ok(prepared) => prepared,
+        Err(e) => return Ok(failed(Vec::new(), None, e)),
+    };
+    let request = match soapi_core::build(&state.client, &prepared) {
+        Ok(request) => request,
+        Err(e) => return Ok(failed(prepared.logs, None, e)),
+    };
+    let sent = Some(Sent::of(&request, &state.cookies));
+    Ok(match soapi_core::send(&state.client, request).await {
+        Ok(response) => Exchange { logs: prepared.logs, sent, outcome: Outcome::Response(response) },
+        Err(e) => failed(prepared.logs, sent, e),
     })
 }
 

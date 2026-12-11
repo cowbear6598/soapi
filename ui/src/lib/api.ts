@@ -35,9 +35,37 @@ export interface Response {
   binary: boolean
   size: number
   elapsed_ms: number
+}
+
+/** The request as it went out, variables filled in. */
+export interface Sent {
+  method: string
+  url: string
+  headers: [string, string][]
+  body: string | null
+}
+
+/** One send. `sent` is null when the request never got built (a script error, an unset variable). */
+export type Exchange = {
   /** `console.log` output of the pre-request script. */
   logs: string[]
+  sent: Sent | null
+} & ({ response: Response; error?: undefined } | { error: string; response?: undefined })
+
+/** A console line: `method` and `url` are the editor's when there is no `sent`. */
+export interface LogEntry {
+  at: Date
+  name: string
+  method: string
+  url: string
+  logs: string[]
+  sent: Sent | null
+  response?: Response
+  error?: string
 }
+
+export const statusClass = (status: number) =>
+  status < 300 ? 'ok' : status < 400 ? 'redirect' : status < 500 ? 'client' : 'server'
 
 export interface Cookie {
   domain: string
@@ -101,7 +129,7 @@ export const api = {
     invoke<ImportReport>('import_postman', { paths, environmentsOnly }),
   exportCollection: (path: string) => invoke<void>('export_collection', { path }),
   exportEnvironment: (name: string, path: string) => invoke<void>('export_environment', { name, path }),
-  sendRequest: (request: Request, env: string | null) => invoke<Response>('send_request', { request, env }),
+  sendRequest: (request: Request, env: string | null) => invoke<Exchange>('send_request', { request, env }),
   listCookies: () => invoke<Cookie[]>('list_cookies'),
   deleteCookie: (c: Pick<Cookie, 'domain' | 'path' | 'name'>) =>
     invoke<void>('delete_cookie', { domain: c.domain, path: c.path, name: c.name }),
